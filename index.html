@@ -2099,7 +2099,7 @@ function authAddUser(name, role, pin){
   if (p.length < 4) return 'الـPIN لازم 4 أرقام على الأقل';
   const list = authUsers();
   if (list.some(function (u) { return u.name === nm; })) return 'الاسم ده موجود بالفعل';
-  list.push({ id: 'u' + Date.now().toString(36), name: nm, role: role, pin: btoa(p), active: true });
+  list.push({ id: uid(), name: nm, role: role, pin: btoa(p), active: true });
   save();
   return '';
 }
@@ -3010,17 +3010,20 @@ function prioSave(){
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اتضافت الأولوية');
 }
+/* حارس الإغلاق التنفيذي: المهمة بتتقفل باسم اللي نفّذ بس — نفس الشرط في كل مسارات الحفظ */
+function prioCloseGuard(it){
+  const owner = String((it && it.owner) || '').trim();
+  if (!owner) return '';
+  if (owner === authName()) return '';
+  return 'المهمة مسجلة باسم ' + owner + '. الإغلاق بيتسجل باسم اللي نفّذ، فلازم تحوّلها ليه الأول — مينفعش تتقفل باسمك ولا باسمه';
+}
 function prioSetDone(id){
   if (!authNeed()) return;
   if (!prioOnce('done:' + id)) return;
   const it = prioItem(id);
   if (!it) return;
-  if (String(it.owner || '') && String(it.owner || '') !== authName() && !authCan('task.assign')) {
-    return authRefuse('مينفعش تقفل مهمة حد تاني باسمك. المشرف يعيد تعيينها للمسؤول الجديد وهو يقفلها بنفسه');
-  }
-  if (String(it.owner || '') && String(it.owner || '') !== authName() && authCan('task.assign')) {
-    return authRefuse('المهمة مسجلة باسم ' + it.owner + '. الإغلاق بيتسجل باسم اللي نفّذ، فلازم تحوّلها ليه الأول');
-  }
+  const cg = prioCloseGuard(it);
+  if (cg) return authRefuse(cg);
   if (it.status || prioClosureState(it) === 'closed') { toast('المهمة مقفولة. لازم «إعادة فتح» بسبب قبل أي إغلاق جديد'); return; }
   it.status = 'done'; it.reason = ''; it.decision = 'تم'; it.approval = '';
   it.closedAt = nowHM();
@@ -3065,6 +3068,9 @@ function prioDoneSave(){
   if (!prioOnce('save:done:' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
+  /* الحارس في مسار الحفظ نفسه، مش على الزرار بس */
+  const cgDone = prioCloseGuard(it);
+  if (cgDone) { PRIO_SHEET = null; closeSheet(); return authRefuse(cgDone); }
   if (it.status || prioClosureState(it) === 'closed') { PRIO_SHEET = null; closeSheet(); toast('المهمة مقفولة. لازم «إعادة فتح» بسبب قبل أي إغلاق جديد'); return; }
   const spec = prioDoneSpec(it);
   if (!spec) return;
@@ -3180,6 +3186,9 @@ function prioReasonSave(){
   if (!prioOnce('save:' + PRIO_SHEET.mode + ':' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
+  /* مفيش اعتماد ذاتي: اللي طالب الاستثناء أو اللي صعّده مايعتمدهوش بنفسه */
+  if (!isReq && !authNotSelf(it.owner, 'مينفعش تعتمد طلب على مهمتك انت — الاعتماد لازم يكون من حد تاني')) return;
+  if (!isReq && !authNotSelf((it.gov && it.gov.by) || '', 'مينفعش تعتمد طلب انت اللي صعّدته')) return;
   if (it.status || prioClosureState(it) === 'closed') { PRIO_SHEET = null; closeSheet(); toast('المهمة مقفولة. لازم «إعادة فتح» بسبب قبل أي إغلاق جديد'); return; }
   const box = $('#p-reason');
   const reason = box ? box.value.trim() : '';
@@ -3297,9 +3306,13 @@ function prioDecisionSheet(id){
 }
 function prioDecisionSave(){
   if (!PRIO_SHEET || PRIO_SHEET.mode !== 'decision') return;
+  if (!authRequire('approve.final', 'قرار الإدارة النهائي للمدير بس')) return;
   if (!prioOnce('save:decision:' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
+  /* مفيش اعتماد ذاتي: صاحب الطلب أو اللي صعّده مايعتمدش قراره بنفسه */
+  if (!authNotSelf(it.owner, 'مينفعش تعتمد قرار على مهمتك انت — الاعتماد لازم يكون من حد تاني')) return;
+  if (!authNotSelf((it.gov && it.gov.by) || '', 'مينفعش تعتمد قرار انت اللي صعّدته')) return;
   if (it.status || prioClosureState(it) === 'closed') { PRIO_SHEET = null; closeSheet(); toast('المهمة مقفولة. لازم «إعادة فتح» بسبب قبل أي إغلاق جديد'); return; }
   const pick = PRIO_SHEET.pick || '';
   if (!pick) { toast('اختار القرار الأول'); return; }
