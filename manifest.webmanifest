@@ -1,0 +1,17 @@
+{
+  "name": "SHAMS BARON · نظام تشغيل وأرباح المطاعم",
+  "short_name": "SHAMS BARON",
+  "description": "تشغيل المطعم، تكلفة الطبق، القوالب التشغيلية ونماذج الواتساب في منصة واحدة.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F7F7F3",
+  "theme_color": "#0E5C4A",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
