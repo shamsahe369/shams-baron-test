@@ -296,6 +296,15 @@ nav button.on{color:var(--accent)}
 .prio-actions{grid-template-columns:1fr 1fr}
 .prio-actions button:nth-child(4){border-color:#D9D3E6;color:#5A4A80}
 
+.prio-wabtn{display:block;width:100%;margin-top:7px;border:1px dashed #BFDCCE;background:#fff;border-radius:11px;padding:8px;font-size:12px;font-weight:600;color:#1FA855}
+.prio-wabtn:active{background:#F1F8F3}
+.prio-alerted{font-size:11px;color:var(--muted);margin-top:6px}
+.prio-done{font-size:11.5px;color:var(--ink-2);margin-top:5px;line-height:1.55;background:#F3F5F1;border-radius:9px;padding:6px 9px}
+.prio-checks{display:flex;flex-direction:column;gap:8px}
+.prio-check{display:flex;align-items:flex-start;gap:9px;font-size:13px;color:var(--ink-2);line-height:1.5;background:#fff;border:1px solid var(--line);border-radius:11px;padding:9px 11px}
+.prio-check input{width:18px;height:18px;margin:0;flex:none;accent-color:var(--accent)}
+.hint{font-size:11px;color:var(--muted);margin-top:4px;line-height:1.5}
+
 </style>
 </head>
 <body>
@@ -812,7 +821,7 @@ function defaults(){
     day: {}, tpl: {},
     wa: {}, waLog: [],
     opening: { date: '', manager: '', startedAt: '', items: {}, finishedAt: null, history: [] },
-    priorities: { days: {} },
+    priorities: { days: {}, phones: {} },
     loyalty: { target: 8, reward: 'وجبة مجانية', customers: [] }
   };
 }
@@ -842,7 +851,9 @@ function mergeDB(base, saved){
     });
   });
   out.opening = Object.assign({ date: '', manager: '', startedAt: '', items: {}, finishedAt: null, history: [] }, (saved && saved.opening) || {});
-  out.priorities = (saved && saved.priorities && saved.priorities.days) ? { days: saved.priorities.days } : { days: {} };
+  out.priorities = (saved && saved.priorities && saved.priorities.days)
+    ? { days: saved.priorities.days, phones: (saved.priorities.phones && typeof saved.priorities.phones === 'object') ? saved.priorities.phones : {} }
+    : { days: {}, phones: {} };
   if (!Array.isArray(out.opening.history)) out.opening.history = [];
   if (!Array.isArray(out.loyalty.customers)) out.loyalty.customers = [];
   if (!out.calcView) out.calcView = 'list';
@@ -2045,6 +2056,29 @@ const PRIO_KINDS = [
     refuse: ['المعدة اتصلحت', 'مش مستخدمة الفترة الجاية', 'مش من ميزانية الصيانة']
   }
 ];
+/* توثيق تنفيذ المهام الحرجة: نتيجة التنفيذ + القياسات المطلوبة لكل نوع */
+const PRIO_DONE_SPEC = {
+  cold: {
+    title: 'توثيق فحص التبريد',
+    result: 'نتيجة التنفيذ',
+    hint: 'مثال: التلاجة اتظبطت ورجعت للحرارة الطبيعية',
+    measures: [
+      { id: 'fridge', label: 'حرارة التلاجة', unit: '°م', min: 0, max: 5, ph: '3' },
+      { id: 'freezer', label: 'حرارة الفريزر', unit: '°م', min: -30, max: -18, ph: '-19' },
+      { id: 'by', label: 'اللي قاس الفحص', type: 'text', ph: 'اسم المسؤول' }
+    ],
+    checks: []
+  },
+  safety: {
+    title: 'توثيق فحص السلامة',
+    result: 'نتيجة التنفيذ',
+    hint: 'مثال: المطبخ اتنضف واتطهر بالكامل',
+    measures: [
+      { id: 'by', label: 'اللي عمل الفحص', type: 'text', ph: 'اسم المسؤول' }
+    ],
+    checks: ['أسطح التحضير متنظفة ومطهرة', 'اللحوم النيئة مفصولة عن الجاهزة', 'القمامة اتشالت من المطبخ', 'صرف الأرضيات سليم']
+  }
+};
 const PRIO_PERM_REASONS = [
   'مش من صلاحياتي المالية',
   'مش من صلاحياتي في الفريق',
@@ -2064,11 +2098,21 @@ function prioKind(id){ return PRIO_KINDS.find(k => k.id === id) || null; }
 function prioPhase(id){ return PRIO_PHASES.find(p => p.id === id) || null; }
 function prioIsCritical(it){ const k = prioKind(it.kind); return !!(k && k.critical); }
 function prioCarries(it){ return Array.isArray(it.carryLog) ? it.carryLog.length : 0; }
+function prioIsNew(it){ return prioCarries(it) === 0; }
+function prioDoneSpec(it){
+  const k = prioKind(it.kind);
+  return (k && k.critical && PRIO_DONE_SPEC[k.id]) ? PRIO_DONE_SPEC[k.id] : null;
+}
 
 function prioDays(){
   if (!DB.priorities || typeof DB.priorities !== 'object') DB.priorities = {};
   if (!DB.priorities.days || typeof DB.priorities.days !== 'object') DB.priorities.days = {};
+  if (!DB.priorities.phones || typeof DB.priorities.phones !== 'object') DB.priorities.phones = {};
   return DB.priorities.days;
+}
+function prioPhones(){
+  prioDays();
+  return DB.priorities.phones;
 }
 function prioRaw(date){
   const days = prioDays();
@@ -2079,6 +2123,8 @@ function prioRaw(date){
     if (!Array.isArray(it.carryLog)) it.carryLog = [];
     if (it.movedFrom && !it.carryLog.length) it.carryLog.push({ date: d, reason: it.movedReason || '' });
     if (it.permission === undefined) it.permission = null;
+    if (it.done === undefined) it.done = null;
+    if (it.alertAt === undefined) it.alertAt = '';
   });
   return days[d];
 }
@@ -2109,6 +2155,7 @@ function prioRoll(){
       const reason = String(it.reason || '').trim() || 'مااتقفلش النهاردة';
       const copy = Object.assign({}, it, {
         id: uid(), status: '', reason: '', closedAt: '', decision: '', approval: '',
+        done: null, alertAt: '',
         carried: false, createdAt: it.createdAt || d,
         carryLog: (Array.isArray(it.carryLog) ? it.carryLog.slice() : []).concat([{ date: t, reason: reason }]),
         movedFrom: d, movedReason: reason
@@ -2122,18 +2169,20 @@ function prioRoll(){
 }
 function prioToday(){ prioRoll(); return prioList(today()); }
 function prioCounts(list){
-  const out = { done: 0, deferred: 0, no: 0, open: 0, total: list.length, critical: 0, perm: 0 };
+  const out = { done: 0, deferred: 0, no: 0, open: 0, total: list.length, critical: 0, perm: 0, fresh: 0, carried: 0 };
   list.forEach(function (it) {
     if (it.status === 'done') out.done++;
     else if (it.status === 'deferred') out.deferred++;
     else if (it.status === 'no') out.no++;
     else out.open++;
     if (!it.status && prioIsCritical(it)) out.critical++;
-    if (it.permission && !it.status) out.perm++;
+    if (it.permission && !it.permission.to) out.perm++;
+    if (prioIsNew(it)) out.fresh++; else out.carried++;
   });
   return out;
 }
-function prioCanAdd(list){ return list.length < PRIO_MAX; }
+function prioNewCount(list){ return list.filter(prioIsNew).length; }
+function prioCanAdd(list){ return prioNewCount(list) < PRIO_MAX; }
 function prioItem(id){
   prioRoll();
   return prioRaw(today()).find(it => it.id === id) || null;
@@ -2154,6 +2203,42 @@ function prioStatusPill(it){
   let txt = s.name;
   if (it.reason) txt += ' · ' + it.reason;
   return '<span class="prio-pill ' + cls + '">' + esc(txt) + '</span>';
+}
+function prioDoneBody(it){
+  const d = it.done;
+  if (!d) return '';
+  const spec = prioDoneSpec(it);
+  let h = '';
+  if (d.result) h += '<div class="prio-done"><b>النتيجة:</b> ' + esc(d.result) + '</div>';
+  if (spec && d.measures) {
+    const bits = [];
+    spec.measures.forEach(function (m) {
+      const v = d.measures[m.id];
+      if (v === undefined || v === null || v === '') return;
+      bits.push(esc(m.label) + ' <b class="num">' + esc(String(v)) + (m.unit ? esc(m.unit) : '') + '</b>');
+    });
+    if (bits.length) h += '<div class="prio-done">' + bits.join(' · ') + '</div>';
+  }
+  if (spec && spec.checks && spec.checks.length) {
+    h += '<div class="prio-done">الفحص: <b class="num">' + (d.checks || []).length + '/' + spec.checks.length + '</b> بنود متحققة</div>';
+  }
+  return h;
+}
+function prioDoneLine(it){
+  const d = it.done;
+  if (!d) return '';
+  const spec = prioDoneSpec(it);
+  const bits = [];
+  if (d.result) bits.push(d.result);
+  if (spec && d.measures) {
+    spec.measures.forEach(function (m) {
+      const v = d.measures[m.id];
+      if (v === undefined || v === null || v === '') return;
+      bits.push(m.label + ' ' + v + (m.unit ? m.unit : ''));
+    });
+  }
+  if (spec && spec.checks && spec.checks.length) bits.push('الفحص ' + (d.checks || []).length + '/' + spec.checks.length);
+  return bits.join(' · ');
 }
 function prioRow(it){
   const ph = prioPhase(it.phase);
@@ -2181,14 +2266,18 @@ function prioRow(it){
   }
   if (k) body += '<div class="prio-impact">لو مااتنفذتش: ' + esc(k.impact) + '</div>';
   if (closed) {
+    body += prioDoneBody(it);
     body += '<div class="prio-closed">' + prioStatusPill(it) + (it.approval ? ' <span class="badge">اعتماد: ' + esc(it.approval) + '</span>' : '') + '</div>';
+    if (it.alertAt) body += '<div class="prio-alerted">اتفتح تنبيه واتساب للمسؤول · <span class="num">' + esc(it.alertAt) + '</span></div>';
   } else {
     body += `<div class="prio-actions">
         <button type="button" data-prio-done="${it.id}">تم</button>
         <button type="button" data-prio-defer="${it.id}">اتأجل</button>
         <button type="button" data-prio-no="${it.id}">مش هينفع</button>
         <button type="button" data-prio-perm="${it.id}">مش من صلاحياتي</button>
-      </div>`;
+      </div>
+      <button type="button" class="prio-wabtn" data-prio-alert="${it.id}">تنبيه واتساب للمسؤول</button>
+      ${it.alertAt ? '<div class="prio-alerted">اتفتح تنبيه واتساب · <span class="num">' + esc(it.alertAt) + '</span></div>' : ''}`;
   }
   return `<div class="prio-row ${closed ? 'closed' : ''}" data-prio-row="${it.id}">
       <div class="prio-top">
@@ -2216,6 +2305,8 @@ function prioSummaryText(){
       if (prioIsCritical(it)) s += '، حرجة';
       if (prioCarries(it) >= 2) s += '، اترحلت ' + prioCarries(it) + ' مرات';
       if (it.permission && it.permission.to) s += '، اتحولت لـ ' + it.permission.to;
+      if (it.done) s += '، النتيجة: ' + prioDoneLine(it);
+      if (it.approval) s += '، اعتماد: ' + it.approval;
       s += '\n';
     });
     return s;
@@ -2224,6 +2315,31 @@ function prioSummaryText(){
   t += block('اتأجل', list.filter(i => i.status === 'deferred'));
   t += block('مش هينفع', list.filter(i => i.status === 'no'));
   t += block('لسه مفتوح', list.filter(i => !i.status));
+  return t;
+}
+function prioAlertText(it){
+  const k = prioKind(it.kind);
+  const d = new Date();
+  const label = d.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  let t = 'تنبيه مهمة · SHAMS BARON\n' + label + '\n';
+  t += 'المهمة: ' + (it.text || '') + '\n';
+  if (it.owner) t += 'المسؤول: ' + it.owner + '\n';
+  if (it.at) t += 'الوقت: ' + it.at + '\n';
+  if (k) t += 'النوع: ' + k.name + (k.critical ? ' · حرجة' : '') + '\n';
+  if (it.status) t += 'الحالة: ' + PRIO_STATUS[it.status].name + (it.reason ? ' · السبب: ' + it.reason : '') + '\n';
+  else t += 'الحالة: لسه مفتوحة\n';
+  if (k) t += 'لو مااتنفذتش: ' + k.impact + '\n';
+  if (it.permission) {
+    t += 'السبب المسجل: ' + (it.permission.reason || '') + '\n';
+    t += it.permission.to ? 'اتحوّلت لـ: ' + it.permission.to + '\n' : 'محتاجة إعادة إسناد لمسؤول مختص\n';
+  }
+  const n = prioCarries(it);
+  if (n) {
+    const last = it.carryLog[n - 1];
+    t += (n === 1 ? 'اترحلت مرة واحدة' : 'اترحلت ' + n + ' مرات') + (last ? ' · آخر ترحيل ' + prioDateLabel(last.date) + ' بسبب: ' + (last.reason || '') : '') + '\n';
+  }
+  if (prioIsCritical(it)) t += 'المهمة حرجة: محتاجة تأكيد التنفيذ بالقياسات أو اعتماد المسؤول.\n';
+  t += 'محتاج تأكيد التنفيذ أو قرار إعادة الإسناد.';
   return t;
 }
 function renderPriorities(){
@@ -2238,7 +2354,10 @@ function renderPriorities(){
   let html = `<div class="card">
       <div class="h">
         <div><h2>أولويات اليوم</h2><div class="sub">${esc(label)}</div></div>
-        <div class="num" style="font-size:22px;font-weight:700;color:var(--accent)">${list.length}/${Math.max(PRIO_MAX, list.length)}</div>
+        <div style="text-align:center">
+          <div class="num" style="font-size:22px;font-weight:700;color:var(--accent)">${c.fresh}/${PRIO_MAX}</div>
+          <div class="sub" style="font-size:10.5px">جديد</div>
+        </div>
       </div>
       <div class="bar"><i style="width:${pct}%"></i></div>
       <div class="kpis">
@@ -2247,12 +2366,13 @@ function renderPriorities(){
         <div class="kpi"><div class="k">مش هينفع</div><div class="v num" style="color:var(--bad)">${c.no}</div></div>
         <div class="kpi"><div class="k">لسه مفتوح</div><div class="v num">${c.open}</div></div>
       </div>
+      ${c.carried ? `<div class="sub muted" style="font-size:11.5px;margin-top:8px;text-align:center">فيه ${c.carried} مهمة مرحّلة من أيام فاتت، مش محسوبة في حد الـ${PRIO_MAX}.</div>` : ''}
     </div>`;
 
   if (c.critical || c.perm) {
     html += `<div class="prio-alert">
         ${c.critical ? '<div>فيه ' + c.critical + ' مهمة حرجة مفتوحة، وبتظهر فوق القائمة.</div>' : ''}
-        ${c.perm ? '<div>فيه ' + c.perm + ' مهمة اتسجلت مش من صلاحيات المسؤول، ومحتاجة قرار أو إعادة إسناد.</div>' : ''}
+        ${c.perm ? '<div>فيه ' + c.perm + ' مهمة مش من صلاحيات المسؤول ومحتاجة إعادة إسناد.</div>' : ''}
       </div>`;
   }
 
@@ -2269,8 +2389,8 @@ function renderPriorities(){
 
   html += canAdd
     ? `<div class="card"><div class="btn-row one"><button class="btn primary" id="prio-add">+ أولوية جديدة</button></div>
-        <div class="sub muted" style="font-size:12px;margin-top:8px;text-align:center">الحد ${PRIO_MAX} أولويات في اليوم.</div></div>`
-    : `<div class="card"><div class="sub muted" style="font-size:12.5px;line-height:1.6;text-align:center">وصلت للحد الأقصى ${PRIO_MAX} أولويات. اقفل واحدة الأول عشان تضيف غيرها.${list.filter(it => prioCarries(it)).length ? '<br>فيه ' + list.filter(it => prioCarries(it)).length + ' أولوية مرحّلة من أيام فاتت ظاهرة هنا لحد ما تتقفل.' : ''}</div></div>`;
+        <div class="sub muted" style="font-size:12px;margin-top:8px;text-align:center">الحد ${PRIO_MAX} أولويات جديدة في اليوم. المرحّلة مش محسوبة في الحد.</div></div>`
+    : `<div class="card"><div class="sub muted" style="font-size:12.5px;line-height:1.6;text-align:center">وصلت للحد الأقصى ${PRIO_MAX} أولويات جديدة النهاردة.${c.carried ? '<br>فيه ' + c.carried + ' مهمة مرحّلة ظاهرة هنا ومش محسوبة في الحد.' : ''}</div></div>`;
 
   html += `<div class="btn-row" style="margin:-2px 0 12px">
       <button class="btn" id="prio-backup">نسخة احتياطية</button>
@@ -2301,7 +2421,7 @@ function renderPriorities(){
 }
 function openPrioForm(){
   const list = prioToday();
-  if (!prioCanAdd(list)) { toast('وصلت للحد الأقصى ' + PRIO_MAX + ' أولويات'); return; }
+  if (!prioCanAdd(list)) { toast('وصلت للحد الأقصى ' + PRIO_MAX + ' أولويات جديدة النهاردة'); return; }
   openSheet(`
     <div class="sheet-head"><button id="sheet-back">→ رجوع</button><div style="flex:1"></div></div>
     <h3>أولوية جديدة</h3>
@@ -2345,12 +2465,12 @@ function prioSave(){
   if (!text) { toast('اكتب نص الأولوية'); return; }
   if (!owner) { toast('اكتب اسم المسؤول'); return; }
   const list = prioToday();
-  if (!prioCanAdd(list)) { toast('وصلت للحد الأقصى ' + PRIO_MAX + ' أولويات'); return; }
+  if (!prioCanAdd(list)) { toast('وصلت للحد الأقصى ' + PRIO_MAX + ' أولويات جديدة النهاردة'); return; }
   prioRaw(today()).push({
     id: uid(), text: text, owner: owner, at: at, kind: kind, phase: phase,
     status: '', reason: '', closedAt: '', decision: '', approval: '',
     createdAt: today(), carryLog: [], movedFrom: '', movedReason: '',
-    permission: null, carried: false
+    permission: null, carried: false, done: null, alertAt: ''
   });
   save(); closeSheet(); renderPriorities();
   toast('اتضافت الأولوية');
@@ -2361,6 +2481,72 @@ function prioSetDone(id){
   it.status = 'done'; it.reason = ''; it.decision = 'تم'; it.approval = '';
   it.closedAt = nowHM();
   save(); renderPriorities(); toast('اتقفلت: تم');
+}
+function prioDoneSheet(id){
+  const it = prioItem(id);
+  if (!it) return;
+  const spec = prioDoneSpec(it);
+  if (!spec) { prioSetDone(id); return; }
+  const k = prioKind(it.kind);
+  PRIO_SHEET = { id: id, mode: 'done' };
+  openSheet(`
+    <div class="sheet-head"><button id="sheet-back">→ رجوع</button><div style="flex:1"></div></div>
+    <h3>${esc(spec.title)}</h3>
+    <div class="sheet-sub">${esc(it.text || '')}${k ? ' · ' + esc(k.name) : ''} · المهمة دي حرجة، وما بتتقفلش «تم» غير بعد توثيق النتيجة والقياسات.</div>
+    <div class="field"><label>${esc(spec.result)} (إجباري)</label>
+      <textarea class="in" id="p-d-result" rows="2" placeholder="${esc(spec.hint)}"></textarea></div>
+    ${spec.measures.map(function (m) {
+      const rng = (m.min !== undefined && m.max !== undefined)
+        ? `<div class="hint">المدى المسموح من ${esc(String(m.min))} إلى ${esc(String(m.max))} ${esc(m.unit || '')}</div>` : '';
+      const isTxt = m.type === 'text';
+      return `<div class="field"><label>${esc(m.label)}${isTxt ? '' : ' (' + esc(m.unit || '') + ')'}</label>
+        <input class="in" id="p-d-${m.id}" inputmode="${isTxt ? 'text' : 'decimal'}"${isTxt ? '' : ' dir="ltr" style="text-align:right"'} placeholder="${esc(m.ph || '')}">
+        ${rng}</div>`;
+    }).join('')}
+    ${spec.checks.length ? `<div class="field"><label>بنود الفحص (كلها إجباري)</label>
+      <div class="prio-checks">${spec.checks.map(function (c, i) {
+        return `<label class="prio-check"><input type="checkbox" data-prio-check="${i}"><span>${esc(c)}</span></label>`;
+      }).join('')}</div></div>` : ''}
+    <div class="btn-row one"><button class="btn primary" id="p-done-save">سجّل واقفل «تم»</button></div>`);
+}
+function prioDoneSave(){
+  if (!PRIO_SHEET || PRIO_SHEET.mode !== 'done') return;
+  const it = prioItem(PRIO_SHEET.id);
+  if (!it) return;
+  const spec = prioDoneSpec(it);
+  if (!spec) return;
+  const rb = $('#p-d-result');
+  const result = rb ? rb.value.trim() : '';
+  if (!result) { toast('نتيجة التنفيذ إجبارية'); return; }
+  const measures = {};
+  for (let i = 0; i < spec.measures.length; i++) {
+    const m = spec.measures[i];
+    const el = $('#p-d-' + m.id);
+    const raw = el ? el.value.trim() : '';
+    if (!raw) { toast(m.label + ' إجباري'); return; }
+    if (m.type === 'text') { measures[m.id] = raw; continue; }
+    const num = Number(String(raw).replace(/[^\d.\-]/g, ''));
+    if (isNaN(num)) { toast(m.label + ' لازم يكون رقم'); return; }
+    if (num < m.min || num > m.max) {
+      toast(m.label + ' خارج المدى المسموح (' + m.min + ' إلى ' + m.max + '). لو لسه مش مظبوطة، سجّلها «مش هينفع» أو «اتأجل»');
+      return;
+    }
+    measures[m.id] = num;
+  }
+  const checks = [];
+  if (spec.checks.length) {
+    const boxes = document.querySelectorAll('[data-prio-check]');
+    boxes.forEach(function (b) { if (b.checked) checks.push(spec.checks[Number(b.dataset.prioCheck)]); });
+    if (checks.length !== spec.checks.length) {
+      toast('ماينفعش تقفل «تم» قبل ما كل بنود الفحص تتحقق (' + checks.length + '/' + spec.checks.length + ')');
+      return;
+    }
+  }
+  it.status = 'done'; it.decision = 'تم'; it.reason = ''; it.approval = '';
+  it.closedAt = nowHM();
+  it.done = { at: today() + ' ' + it.closedAt, result: result, measures: measures, checks: checks };
+  save(); closeSheet(); renderPriorities();
+  toast('اتقفلت: تم · النتيجة والقياسات اتسجلت');
 }
 function prioReasonSheet(id, status){
   const it = prioItem(id);
@@ -2439,8 +2625,40 @@ function prioPermSave(){
   save(); closeSheet(); renderPriorities();
   toast(to ? 'اتحوّلت لـ ' + to : 'اتسجلت ومحتاجة إعادة إسناد');
 }
+function prioAlertSheet(id){
+  const it = prioItem(id);
+  if (!it) return;
+  const phones = prioPhones();
+  PRIO_SHEET = { id: id, mode: 'alert' };
+  openSheet(`
+    <div class="sheet-head"><button id="sheet-back">→ رجوع</button><div style="flex:1"></div></div>
+    <h3>تنبيه واتساب للمسؤول</h3>
+    <div class="sheet-sub">الرسالة جاهزة للمراجعة. بتتفتح في واتساب والإرسال بإيدك انت. مفيش إرسال تلقائي.</div>
+    <div class="field"><label>رقم واتساب المسؤول (اختياري)</label>
+      <input class="in num" id="p-alert-phone" inputmode="tel" value="${esc(phones[it.owner || ''] || '')}" placeholder="01xxxxxxxxx">
+      <div class="hint">لو سيبته فاضي، واتساب هيسألك تختار جهة الاتصال.</div></div>
+    <div class="field"><label>نص الرسالة (تقدر تعدّله)</label>
+      <textarea class="in" id="p-alert-text" rows="9">${esc(prioAlertText(it))}</textarea></div>
+    <div class="btn-row"><button class="btn" id="p-alert-copy">نسخ النص</button>
+      <button class="btn wa" id="p-alert-open">فتح واتساب</button></div>`);
+}
+function prioAlertOpen(){
+  if (!PRIO_SHEET || PRIO_SHEET.mode !== 'alert') return;
+  const it = prioItem(PRIO_SHEET.id);
+  if (!it) return;
+  const tb = $('#p-alert-text');
+  const txt = tb ? tb.value : prioAlertText(it);
+  const pb = $('#p-alert-phone');
+  const phone = pb ? pb.value.trim() : '';
+  if (phone) { const ph = prioPhones(); ph[it.owner || ''] = phone; }
+  it.alertAt = nowHM();
+  save();
+  openWhatsApp(txt, phone);
+  closeSheet(); renderPriorities();
+  toast('اتفتح واتساب · راجع الرسالة وابعت بنفسك');
+}
 function prioBackup(){
-  downloadFile('shams-baron-priorities-' + today() + '.json', JSON.stringify({ app: 'shams-baron', kind: 'priorities', priorities: { days: prioDays() } }, null, 2), 'application/json');
+  downloadFile('shams-baron-priorities-' + today() + '.json', JSON.stringify({ app: 'shams-baron', kind: 'priorities', priorities: { days: prioDays(), phones: prioPhones() } }, null, 2), 'application/json');
   toast('اتحفظت النسخة');
 }
 function prioRestoreFile(text){
@@ -2448,7 +2666,7 @@ function prioRestoreFile(text){
   try { data = JSON.parse(text); } catch (e) { toast('الملف مش صالح'); return; }
   const src = data && data.priorities ? data.priorities : (data && data.days ? data : null);
   if (!src || !src.days) { toast('الملف مش نسخة أولويات'); return; }
-  DB.priorities = { days: src.days };
+  DB.priorities = { days: src.days, phones: (src.phones && typeof src.phones === 'object') ? src.phones : {} };
   save(); renderPriorities();
   toast('اتسترجعت الأولويات');
 }
@@ -2456,10 +2674,11 @@ function prioDaySheet(date){
   const list = prioList(date);
   const c = prioCounts(list);
   const rows = list.map(function (it) {
+    const dl = prioDoneLine(it);
     return `<div class="op-issue">
         <div style="flex:1;min-width:0">
           <b style="font-size:13.5px">${esc(it.at || '—')} · ${esc(it.text || '')}</b>
-          <div class="sub muted" style="font-size:12.5px;line-height:1.6">${esc(it.owner || '')}${it.reason ? ' · السبب: ' + esc(it.reason) : ''}${it.approval ? ' · اعتماد: ' + esc(it.approval) : ''}</div>
+          <div class="sub muted" style="font-size:12.5px;line-height:1.6">${esc(it.owner || '')}${it.reason ? ' · السبب: ' + esc(it.reason) : ''}${dl ? ' · النتيجة: ' + esc(dl) : ''}${it.approval ? ' · اعتماد: ' + esc(it.approval) : ''}</div>
         </div>
         <span class="${it.status === 'done' ? 'badge' : it.status ? 'badge2' : 'badge'}">${esc(it.status ? PRIO_STATUS[it.status].name : 'مفتوح')}</span>
       </div>`;
@@ -2751,7 +2970,7 @@ document.addEventListener('click', e => {
     return;
   }
   const pd = e.target.closest('[data-prio-done]');
-  if (pd) { prioSetDone(pd.dataset.prioDone); return; }
+  if (pd) { prioDoneSheet(pd.dataset.prioDone); return; }
   const pdef = e.target.closest('[data-prio-defer]');
   if (pdef) { prioReasonSheet(pdef.dataset.prioDefer, 'deferred'); return; }
   const pno = e.target.closest('[data-prio-no]');
@@ -2762,6 +2981,11 @@ document.addEventListener('click', e => {
   if (e.target.closest('#p-save')) { prioSave(); return; }
   if (e.target.closest('#p-reason-save')) { prioReasonSave(); return; }
   if (e.target.closest('#p-perm-save')) { prioPermSave(); return; }
+  if (e.target.closest('#p-done-save')) { prioDoneSave(); return; }
+  const palert = e.target.closest('[data-prio-alert]');
+  if (palert) { prioAlertSheet(palert.dataset.prioAlert); return; }
+  if (e.target.closest('#p-alert-open')) { prioAlertOpen(); return; }
+  if (e.target.closest('#p-alert-copy')) { const at2 = $('#p-alert-text'); if (at2) copyText(at2.value); return; }
   if (e.target.closest('#prio-backup')) { prioBackup(); return; }
   if (e.target.closest('#prio-restore')) { const pf2 = $('#prio-file'); if (pf2) pf2.click(); return; }
   if (e.target.closest('#prio-wa')) {
