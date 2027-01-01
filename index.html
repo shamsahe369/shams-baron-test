@@ -2167,6 +2167,13 @@ const PRIO_STATUS = {
 };
 let PRIO_FILTER = '';
 let PRIO_SHEET = null;
+let PRIO_LOCKS = {};
+function prioOnce(key){
+  const now = Date.now();
+  if (now - (PRIO_LOCKS[key] || 0) < 600) return false;
+  PRIO_LOCKS[key] = now;
+  return true;
+}
 
 function prioKind(id){ return PRIO_KINDS.find(k => k.id === id) || null; }
 function prioPhase(id){ return PRIO_PHASES.find(p => p.id === id) || null; }
@@ -2837,6 +2844,7 @@ function openPrioForm(){
   }, 0);
 }
 function prioSave(){
+  if (!prioOnce('new')) return;
   const text = ($('#p-text') && $('#p-text').value || '').trim();
   const owner = ($('#p-owner') && $('#p-owner').value || '').trim();
   const at = ($('#p-at') && $('#p-at').value || '').trim();
@@ -2854,12 +2862,13 @@ function prioSave(){
   };
   prioLog(item, 'created', owner, '', {});
   prioRaw(today()).push(item);
-  save(); closeSheet(); renderPriorities();
+  save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اتضافت الأولوية');
 }
 function prioSetDone(id){
+  if (!prioOnce('done:' + id)) return;
   const it = prioItem(id);
-  if (!it) return;
+  if (!it || it.status) return;
   it.status = 'done'; it.reason = ''; it.decision = 'تم'; it.approval = '';
   it.closedAt = nowHM();
   it.violation = null;
@@ -2900,6 +2909,7 @@ function prioDoneSheet(id){
 }
 function prioDoneSave(){
   if (!PRIO_SHEET || PRIO_SHEET.mode !== 'done') return;
+  if (!prioOnce('save:done:' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
   const spec = prioDoneSpec(it);
@@ -2956,7 +2966,7 @@ function prioDoneSave(){
   it.done = { at: today() + ' ' + it.closedAt, result: result, measures: measures, limits: limits, checks: checks };
   prioLog(it, 'reading', measures.by || it.owner || '', prioDoneLine(it), {});
   prioLog(it, 'done', it.owner || '', '', { reason: result });
-  save(); closeSheet(); renderPriorities();
+  save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اتقفلت: تم · القراءة والحدود اتحفظت');
 }
 function prioReasonSheet(id, status){
@@ -3009,6 +3019,7 @@ function prioReasonSheet(id, status){
 }
 function prioReasonSave(){
   if (!PRIO_SHEET) return;
+  if (!prioOnce('save:' + PRIO_SHEET.mode + ':' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
   const box = $('#p-reason');
@@ -3048,7 +3059,7 @@ function prioReasonSave(){
     safety: (!wasDeferred && it.safety) ? true : false,
     where: (!wasDeferred && it.safety && it.safety.where) ? it.safety.where : ''
   });
-  save(); closeSheet(); renderPriorities();
+  save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast(wasDeferred ? 'اتأجلت' : 'اتقفلت: مش هينفع');
 }
 function prioGovSheet(id){
@@ -3077,6 +3088,7 @@ function prioGovSheet(id){
 }
 function prioGovSave(){
   if (!PRIO_SHEET || PRIO_SHEET.mode !== 'gov') return;
+  if (!prioOnce('save:gov:' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
   const stage = PRIO_SHEET.pick || '';
@@ -3100,7 +3112,7 @@ function prioGovSave(){
     it.gov.to = it.gov.to || newOwner;
     prioLog(it, 'reassign', by || from, 'من ' + (from || '—') + ' لـ ' + newOwner);
   }
-  save(); closeSheet(); renderPriorities();
+  save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اتحفظت الحالة: ' + def.name);
 }
 function prioDecisionSheet(id){
@@ -3126,6 +3138,7 @@ function prioDecisionSheet(id){
 }
 function prioDecisionSave(){
   if (!PRIO_SHEET || PRIO_SHEET.mode !== 'decision') return;
+  if (!prioOnce('save:decision:' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
   const pick = PRIO_SHEET.pick || '';
@@ -3150,7 +3163,7 @@ function prioDecisionSave(){
   it.closedAt = nowHM();
   if (pick === 'done') it.done = { at: today() + ' ' + it.closedAt, result: note, measures: {}, limits: {}, checks: [] };
   prioLog(it, pick, by, '', { reason: note });
-  save(); closeSheet(); renderPriorities();
+  save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اتحفظ القرار: ' + PRIO_STATUS[pick].name);
 }
 function prioLogSheet(id){
@@ -3204,6 +3217,7 @@ function prioAlertSheet(id){
 }
 function prioAlertOpen(){
   if (!PRIO_SHEET || PRIO_SHEET.mode !== 'alert') return;
+  if (!prioOnce('alert:' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
   const tb = $('#p-alert-text');
