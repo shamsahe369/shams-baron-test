@@ -2004,6 +2004,111 @@ function opSync(){
   const btn = $('#op-finish'); if (btn) btn.disabled = !canFinishOpen(o);
 }
 
+/* ============ 8) الصلاحيات والمستخدمون (حسابات محلية على الجهاز) ============ */
+/* الحسابات محلية على نفس الجهاز: الاسم والدور والـPIN. مش تحقق هوية حقيقي، ومفيش سيرفر. */
+const AUTH_ROLES = {
+  worker:     { name: 'عامل',        rank: 1 },
+  lead:       { name: 'قائد الفريق',  rank: 2 },
+  supervisor: { name: 'المشرف',      rank: 3 },
+  manager:    { name: 'المدير',      rank: 4 },
+  branch:     { name: 'مدير الفرع',   rank: 5 }
+};
+const AUTH_RANK = { worker: 1, lead: 2, supervisor: 3, manager: 4, branch: 5 };
+/* المصفوفة المعتمدة: كل مفتاح = فعل، والقيمة = الأدوار المسموح لها */
+const AUTH_CAN = {
+  'task.create':            ['supervisor', 'manager'],
+  'task.assign':            ['lead', 'supervisor', 'manager'],
+  'defer.request':          ['worker', 'lead'],
+  'defer.approve':          ['supervisor', 'manager'],
+  'refuse.request':         ['worker', 'lead'],
+  'refuse.approve.ordinary':['supervisor'],
+  'refuse.approve.sensitive':['manager'],
+  'reopen.anytime':         ['manager'],
+  'reopen.sameShift':       ['supervisor'],
+  'approve.operational':    ['supervisor'],
+  'approve.final':          ['manager'],
+  'settings.edit':          ['manager'],
+  'export.all':             ['manager', 'branch'],
+  'log.all':                ['manager', 'branch'],
+  'users.manage':           ['manager'],
+  'escalate.lead':          ['lead'],
+  'escalate.supervisor':    ['supervisor'],
+  'escalate.manager':       ['manager'],
+  'escalate.branch':        ['branch']
+};
+const AUTH_ESCALATE_TO = {
+  lead: 'المشرف',
+  supervisor: 'المدير',
+  manager: 'مدير الفرع',
+  branch: 'الإدارة العليا'
+};
+function authStore(){
+  if (!DB.auth || typeof DB.auth !== 'object') DB.auth = { users: [], current: '' };
+  if (!Array.isArray(DB.auth.users)) DB.auth.users = [];
+  if (typeof DB.auth.current !== 'string') DB.auth.current = '';
+  return DB.auth;
+}
+function authUsers(){ return authStore().users; }
+function authMe(){
+  const s = authStore();
+  return s.users.find(function (u) { return u.id === s.current; }) || null;
+}
+function authRole(){ const u = authMe(); return u ? u.role : ''; }
+function authName(){ const u = authMe(); return u ? u.name : ''; }
+function authRoleName(r){ return (AUTH_ROLES[r] && AUTH_ROLES[r].name) || 'بدون دور'; }
+function authCan(action){
+  const u = authMe();
+  if (!u) return false;
+  const list = AUTH_CAN[action];
+  return !!list && list.indexOf(u.role) !== -1;
+}
+function authNeed(){
+  const u = authMe();
+  if (!u) { toast('مفيش مستخدم داخل. اختار حسابك الأول من «بياناتك»'); return false; }
+  return true;
+}
+function authRefuse(msg){
+  toast(msg || 'الإجراء ده مش من صلاحيات دورك');
+  return false;
+}
+function authRequire(action, msg){
+  if (!authNeed()) return false;
+  if (!authCan(action)) return authRefuse(msg);
+  return true;
+}
+/* مينفعش نفس الشخص يعتمد طلب نفسه */
+function authNotSelf(name, msg){
+  if (!authMe()) return false;
+  if (String(name || '').trim() === authName()) return authRefuse(msg || 'مينفعش تعتمد طلب انت اللي طالبه');
+  return true;
+}
+function authCanSeeLog(it){
+  const u = authMe();
+  if (!u) return false;
+  if (u.role === 'manager' || u.role === 'branch') return true;
+  if (u.role === 'supervisor') return true; /* نطاق الوردية محتاج تعريف من صاحب الشغل */
+  if (u.role === 'lead') return String(it.owner || '') === u.name || String(it.owner0 || '') === u.name;
+  return String(it.owner || '') === u.name || String(it.owner0 || '') === u.name;
+}
+function authSetUser(id){ authStore().current = id || ''; save(); renderPriorities(); }
+function authAddUser(name, role, pin){
+  const nm = String(name || '').trim();
+  if (!nm) return 'الاسم إجباري';
+  if (!AUTH_ROLES[role]) return 'اختار الدور';
+  const p = String(pin || '').trim();
+  if (p.length < 4) return 'الـPIN لازم 4 أرقام على الأقل';
+  const list = authUsers();
+  if (list.some(function (u) { return u.name === nm; })) return 'الاسم ده موجود بالفعل';
+  list.push({ id: 'u' + Date.now().toString(36), name: nm, role: role, pin: btoa(p), active: true });
+  save();
+  return '';
+}
+function authCheckPin(id, pin){
+  const u = authUsers().find(function (x) { return x.id === id; });
+  if (!u) return false;
+  try { return atob(u.pin) === String(pin || '').trim(); } catch (e) { return false; }
+}
+
 /* ============ 7) أولويات اليوم ============ */
 const PRIO_MAX = 5;
 const PRIO_PHASES = [
@@ -2756,7 +2861,14 @@ function renderPriorities(){
   const filtered = PRIO_FILTER ? list.filter(it => it.phase === PRIO_FILTER) : list;
   const canAdd = prioCanAdd(list);
 
-  let html = `<div class="card">
+  const me = authMe();
+  const authBar = `<div class="card" style="padding:10px 14px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between">
+        <div style="font-size:13px">${me ? ('داخل باسم <b>' + esc(me.name) + '</b> · ' + esc(authRoleName(me.role))) : 'مفيش مستخدم داخل · اختار حسابك'}</div>
+        <button type="button" class="btn" id="auth-open" style="padding:6px 12px;font-size:13px">${me ? 'تغيير الحساب' : 'اختار حسابك'}</button>
+      </div>
+    </div>`;
+  let html = authBar + `<div class="card">
       <div class="h">
         <div><h2>أولويات اليوم</h2><div class="sub">${esc(label)}</div></div>
         <div style="text-align:center">
@@ -2876,6 +2988,7 @@ function openPrioForm(){
   }, 0);
 }
 function prioSave(){
+  if (!authRequire('task.create', 'إنشاء المهام للمشرف والمدير بس')) return;
   if (!prioOnce('new')) return;
   const text = ($('#p-text') && $('#p-text').value || '').trim();
   const owner = ($('#p-owner') && $('#p-owner').value || '').trim();
@@ -2898,9 +3011,16 @@ function prioSave(){
   toast('اتضافت الأولوية');
 }
 function prioSetDone(id){
+  if (!authNeed()) return;
   if (!prioOnce('done:' + id)) return;
   const it = prioItem(id);
   if (!it) return;
+  if (String(it.owner || '') && String(it.owner || '') !== authName() && !authCan('task.assign')) {
+    return authRefuse('مينفعش تقفل مهمة حد تاني باسمك. المشرف يعيد تعيينها للمسؤول الجديد وهو يقفلها بنفسه');
+  }
+  if (String(it.owner || '') && String(it.owner || '') !== authName() && authCan('task.assign')) {
+    return authRefuse('المهمة مسجلة باسم ' + it.owner + '. الإغلاق بيتسجل باسم اللي نفّذ، فلازم تحوّلها ليه الأول');
+  }
   if (it.status || prioClosureState(it) === 'closed') { toast('المهمة مقفولة. لازم «إعادة فتح» بسبب قبل أي إغلاق جديد'); return; }
   it.status = 'done'; it.reason = ''; it.decision = 'تم'; it.approval = '';
   it.closedAt = nowHM();
@@ -3053,6 +3173,10 @@ function prioReasonSheet(id, status){
 }
 function prioReasonSave(){
   if (!PRIO_SHEET) return;
+  const role = authRole();
+  const isReq = (role === 'worker' || role === 'lead');
+  if (isReq && !authRequire(PRIO_SHEET.mode === 'deferred' ? 'defer.request' : 'refuse.request')) return;
+  if (!isReq && !authRequire(PRIO_SHEET.mode === 'deferred' ? 'defer.approve' : 'refuse.approve.ordinary', 'الاعتماد ده مش من صلاحيات دورك')) return;
   if (!prioOnce('save:' + PRIO_SHEET.mode + ':' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
@@ -3220,6 +3344,7 @@ function prioReopenSheet(id){
 }
 function prioReopenSave(){
   if (!PRIO_SHEET || PRIO_SHEET.mode !== 'reopen') return;
+  if (!authCan('reopen.anytime') && !authCan('reopen.sameShift')) return authRefuse('إعادة الفتح للمشرف والمدير بس');
   if (!prioOnce('save:reopen:' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
@@ -3241,9 +3366,55 @@ function prioReopenSave(){
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اترجعت مفتوحة · إعادة الفتح اتسجلت باسم ' + by);
 }
+function authSheet(){
+  const me = authMe();
+  const users = authUsers();
+  const canManage = authCan('users.manage');
+  openSheet(`
+    <div class="sheet-head"><button id="sheet-back">→ رجوع</button><div style="flex:1"></div></div>
+    <h3>الحسابات على الجهاز</h3>
+    <div class="sheet-sub">حسابات محلية على نفس التليفون (اسم ودور وPIN). مش تحقق هوية عن بعد ومفيش سيرفر.</div>
+    <div class="field"><label>اختار حسابك</label>
+      <div class="chips wrap">
+        ${users.length ? users.map(function (u) { return `<button type="button" data-auth-pick="${u.id}" class="${me && me.id === u.id ? 'on' : ''}">${esc(u.name)} · ${esc(authRoleName(u.role))}</button>`; }).join('') : '<span class="hint">مفيش حسابات. أضف حساب أول.</span>'}
+      </div>
+      <div class="hint">الدخول بيتطلب الـPIN.</div>
+      <input class="in num" id="auth-pin" inputmode="numeric" placeholder="PIN" style="margin-top:8px">
+      <div class="btn-row one" style="margin-top:8px"><button class="btn primary" id="auth-login">دخول</button></div>
+    </div>
+    ${canManage ? `<div class="field"><label>إضافة حساب (للمدير)</label>
+      <input class="in" id="auth-new-name" placeholder="الاسم">
+      <select class="in" id="auth-new-role" style="margin-top:8px">
+        ${Object.keys(AUTH_ROLES).map(function (r) { return `<option value="${r}">${esc(AUTH_ROLES[r].name)}</option>`; }).join('')}
+      </select>
+      <input class="in num" id="auth-new-pin" inputmode="numeric" placeholder="PIN (4 أرقام على الأقل)" style="margin-top:8px">
+      <div class="btn-row one" style="margin-top:8px"><button class="btn" id="auth-add">إضافة الحساب</button></div></div>` : ''}
+    <div class="btn-row one" style="margin-top:10px"><button class="btn" id="auth-out">خروج من الحساب</button></div>`);
+}
+function authDoLogin(){
+  const s = authStore();
+  const pick = PRIO_SHEET && PRIO_SHEET.authPick ? PRIO_SHEET.authPick : '';
+  if (!pick) { toast('اختار حسابك الأول'); return; }
+  const pin = $('#auth-pin') ? $('#auth-pin').value : '';
+  if (!authCheckPin(pick, pin)) { toast('PIN غلط'); return; }
+  authStore().current = pick;
+  save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
+  toast('دخلت باسم ' + authName());
+}
+function authDoAdd(){
+  if (!authCan('users.manage')) return authRefuse('إدارة الحسابات للمدير بس');
+  const nm = $('#auth-new-name') ? $('#auth-new-name').value : '';
+  const role = $('#auth-new-role') ? $('#auth-new-role').value : '';
+  const pin = $('#auth-new-pin') ? $('#auth-new-pin').value : '';
+  const err = authAddUser(nm, role, pin);
+  if (err) { toast(err); return; }
+  PRIO_SHEET = null; closeSheet(); authSheet();
+  toast('اتضاف الحساب');
+}
 function prioLogSheet(id){
   const it = prioItem(id);
   if (!it) return;
+  if (!authCanSeeLog(it)) return authRefuse('السجل ده مش في نطاق دورك');
   const rows = prioEvents(it).map(function (e) {
     const lb = e.labelShort || e.action;
     const st = (e.statusLabel && e.statusLabel !== lb) ? '<span class="prio-chip prio-chip-state">' + esc(e.statusLabel) + '</span>' : '';
@@ -3309,6 +3480,7 @@ function prioAlertOpen(){
   toast('اتفتح واتساب · راجع الرسالة وابعت بنفسك');
 }
 function prioBackup(){
+  if (!authRequire('export.all', 'التصدير للمدير ومدير الفرع بس')) return;
   const audit = [];
   const records = [];
   Object.keys(prioDays()).sort().forEach(function (d) {
@@ -3642,6 +3814,16 @@ document.addEventListener('click', e => {
     pgovpick.parentNode.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x === pgovpick); });
     return;
   }
+  if (e.target.closest('#auth-open')) { PRIO_SHEET = { authPick: '' }; authSheet(); return; }
+  const apick = e.target.closest('[data-auth-pick]');
+  if (apick) {
+    PRIO_SHEET = { authPick: apick.dataset.authPick };
+    apick.parentNode.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x === apick); });
+    return;
+  }
+  if (e.target.closest('#auth-login')) { authDoLogin(); return; }
+  if (e.target.closest('#auth-add')) { authDoAdd(); return; }
+  if (e.target.closest('#auth-out')) { authStore().current = ''; save(); PRIO_SHEET = null; closeSheet(); renderPriorities(); toast('خرجت من الحساب'); return; }
   const plog = e.target.closest('[data-prio-log]');
   if (plog) { prioLogSheet(plog.dataset.prioLog); return; }
   const preopen = e.target.closest('[data-prio-reopen]');
