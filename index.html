@@ -182,11 +182,11 @@ nav{
   position:fixed;bottom:0;left:0;right:0;z-index:40;
   background:rgba(255,255,255,.94);backdrop-filter:saturate(160%) blur(14px);
   border-top:1px solid var(--line);
-  display:grid;grid-template-columns:repeat(6,1fr);
-  padding:8px 2px calc(8px + env(safe-area-inset-bottom));
+  display:grid;grid-template-columns:repeat(7,1fr);
+  padding:8px 0 calc(8px + env(safe-area-inset-bottom));
 }
-nav button{border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px 0;color:var(--muted);font-size:10px;font-weight:600;letter-spacing:-.2px}
-nav button svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+nav button{border:0;background:transparent;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:3px;padding:4px 1px;color:var(--muted);font-size:9.5px;font-weight:600;letter-spacing:-.3px;line-height:1.15;text-align:center}
+nav button svg{width:19px;height:19px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 nav button.on{color:var(--accent)}
 
 /* sheet modal */
@@ -266,6 +266,27 @@ nav button.on{color:var(--accent)}
 .btn[disabled]{opacity:.45}
 .in[readonly]{background:#F4F5F1;color:var(--ink-2)}
 
+/* ---------- priorities ---------- */
+.prio-row{padding:12px 0;border-bottom:1px solid var(--line)}
+.prio-row:last-child{border-bottom:0}
+.prio-top{display:flex;align-items:baseline;gap:9px}
+.prio-time{font-size:12.5px;font-weight:700;color:var(--accent);flex:none;min-width:42px}
+.prio-top b{font-size:14.5px;font-weight:600;line-height:1.45;flex:1;min-width:0}
+.prio-row.closed .prio-top b{color:var(--muted)}
+.prio-meta{font-size:11.5px;color:var(--muted);margin-top:3px;display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.prio-impact{font-size:11.5px;color:var(--muted);margin-top:4px;line-height:1.55}
+.prio-note{font-size:11.5px;color:var(--warn);margin-top:4px}
+.prio-actions{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:9px}
+.prio-actions button{border:1px solid var(--line-2);background:#fff;border-radius:11px;padding:8px 4px;font-size:12.5px;font-weight:600;color:var(--ink-2)}
+.prio-actions button:first-child{border-color:#BFDCCE;color:var(--accent)}
+.prio-actions button:nth-child(2){border-color:#E8D4B4;color:var(--warn)}
+.prio-actions button:nth-child(3){border-color:#E6C3BF;color:var(--bad)}
+.prio-pill{display:inline-block;font-size:11.5px;font-weight:700;padding:4px 9px;border-radius:999px;line-height:1.4}
+.prio-pill.ok{background:var(--accent-soft);color:var(--accent)}
+.prio-pill.wait{background:var(--warn-soft);color:var(--warn)}
+.prio-pill.no{background:var(--bad-soft);color:var(--bad)}
+.prio-closed{margin-top:7px}
+
 </style>
 </head>
 <body>
@@ -288,6 +309,7 @@ nav button.on{color:var(--accent)}
 <main>
   <section class="view on" id="view-day"></section>
   <section class="view" id="view-opening"></section>
+  <section class="view" id="view-priorities"></section>
   <section class="view" id="view-calc"></section>
   <section class="view" id="view-tpl"></section>
   <section class="view" id="view-wa"></section>
@@ -298,6 +320,10 @@ nav button.on{color:var(--accent)}
   <button data-tab="opening">
     <svg viewBox="0 0 24 24"><path d="M4 10.5V20h16v-9.5"/><path d="M3 10.5 4.6 4h14.8L21 10.5"/><path d="M9.5 20v-5.5h5V20"/></svg>
     الافتتاح
+  </button>
+  <button data-tab="priorities">
+    <svg viewBox="0 0 24 24"><path d="M4 6h3M4 12h3M4 18h3"/><path d="M10 6h10M10 12h10M10 18h6"/></svg>
+    أولويات اليوم
   </button>
   <button data-tab="day" class="on">
     <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M8 2v4M16 2v4M3 10h18"/><path d="M8 14h3M8 18h6"/></svg>
@@ -777,6 +803,7 @@ function defaults(){
     day: {}, tpl: {},
     wa: {}, waLog: [],
     opening: { date: '', manager: '', startedAt: '', items: {}, finishedAt: null, history: [] },
+    priorities: { days: {} },
     loyalty: { target: 8, reward: 'وجبة مجانية', customers: [] }
   };
 }
@@ -806,6 +833,7 @@ function mergeDB(base, saved){
     });
   });
   out.opening = Object.assign({ date: '', manager: '', startedAt: '', items: {}, finishedAt: null, history: [] }, (saved && saved.opening) || {});
+  out.priorities = (saved && saved.priorities && saved.priorities.days) ? { days: saved.priorities.days } : { days: {} };
   if (!Array.isArray(out.opening.history)) out.opening.history = [];
   if (!Array.isArray(out.loyalty.customers)) out.loyalty.customers = [];
   if (!out.calcView) out.calcView = 'list';
@@ -821,7 +849,7 @@ function save(){ try { localStorage.setItem(STORE, JSON.stringify(DB)); } catch 
 
 /* ============ navigation ============ */
 let TAB = 'day';
-let SHEET_CUST = '', SHEET_WA = '', SHEET_TPL = '', SHEET_OP_HIST = '';
+let SHEET_CUST = '', SHEET_WA = '', SHEET_TPL = '', SHEET_OP_HIST = '', SHEET_PRIO = '';
 function go(tab){
   TAB = tab;
   try { if (location.hash !== '#' + tab) history.replaceState(null, '', '#' + tab); } catch (e) {}
@@ -834,6 +862,7 @@ function go(tab){
   if (tab === 'wa') renderWa();
   if (tab === 'loyalty') renderLoyalty();
   if (tab === 'opening') renderOpening();
+  if (tab === 'priorities') renderPriorities();
 }
 
 /* ============ sheet ============ */
@@ -1931,6 +1960,345 @@ function opSync(){
   const btn = $('#op-finish'); if (btn) btn.disabled = !canFinishOpen(o);
 }
 
+/* ============ 7) أولويات اليوم ============ */
+const PRIO_MAX = 5;
+const PRIO_PHASES = [
+  { id: 'open', name: 'افتتاح' },
+  { id: 'peak', name: 'ذروة' },
+  { id: 'close', name: 'إغلاق' }
+];
+const PRIO_TYPES = [
+  { id: 'guest', name: 'الضيف', impact: 'تجربة الضيف والتقييم', risk: 'شكاوى وتقييم أقل' },
+  { id: 'cost', name: 'التكلفة', impact: 'التكلفة والهالك', risk: 'فاقد في الربح' },
+  { id: 'time', name: 'الوقت', impact: 'سرعة الخدمة', risk: 'طوابير وتأخير على الضيف' },
+  { id: 'team', name: 'الفريق', impact: 'انتظام الفريق', risk: 'نقص تغطية في وقت الذروة' },
+  { id: 'stock', name: 'المخزون', impact: 'توفر الأصناف', risk: 'أصناف تخلص في نص اليوم' },
+  { id: 'safety', name: 'السلامة', impact: 'السلامة والنظافة', risk: 'مخالفة أو توقف تشغيل' }
+];
+const PRIO_STATUS = {
+  done: { name: 'تم' },
+  deferred: { name: 'اتأجل' },
+  no: { name: 'مش هينفع' }
+};
+function prioType(id){ return PRIO_TYPES.find(t => t.id === id) || null; }
+function prioPhase(id){ return PRIO_PHASES.find(p => p.id === id) || null; }
+
+function prioDays(){
+  if (!DB.priorities || typeof DB.priorities !== 'object') DB.priorities = {};
+  if (!DB.priorities.days || typeof DB.priorities.days !== 'object') DB.priorities.days = {};
+  return DB.priorities.days;
+}
+function prioRoll(){
+  const days = prioDays();
+  const t = today();
+  const past = Object.keys(days).filter(d => d < t).sort();
+  let moved = 0;
+  past.forEach(function (d) {
+    (days[d] || []).forEach(function (it) {
+      if (it.carried) return;
+      if (it.status === 'done' || it.status === 'no') return;
+      if (!days[t]) days[t] = [];
+      const copy = Object.assign({}, it, {
+        id: uid(), status: '', reason: '', closedAt: '',
+        movedFrom: d, movedReason: (String(it.reason || '').trim() || 'مااتقفلش النهاردة')
+      });
+      days[t].push(copy);
+      it.carried = true;
+      moved++;
+    });
+  });
+  return moved;
+}
+function prioRaw(date){
+  const days = prioDays();
+  const d = date || today();
+  if (!days[d]) days[d] = [];
+  return days[d];
+}
+function prioList(date){
+  return prioRaw(date).slice().sort(function (a, b) {
+    const ta = String(a.at || ''), tb = String(b.at || '');
+    if (ta && tb) return ta < tb ? -1 : ta > tb ? 1 : 0;
+    if (ta && !tb) return -1;
+    if (!ta && tb) return 1;
+    return 0;
+  });
+}
+function prioToday(){ prioRoll(); return prioList(today()); }
+function prioCounts(list){
+  const out = { done: 0, deferred: 0, no: 0, open: 0, total: list.length };
+  list.forEach(function (it) {
+    if (it.status === 'done') out.done++;
+    else if (it.status === 'deferred') out.deferred++;
+    else if (it.status === 'no') out.no++;
+    else out.open++;
+  });
+  return out;
+}
+function prioCanAdd(list){ return list.length < PRIO_MAX; }
+function prioItem(id){
+  prioRoll();
+  const arr = prioRaw(today());
+  return arr.find(it => it.id === id) || null;
+}
+function prioImpactLine(it){
+  const t = prioType(it.type);
+  if (!t) return '';
+  return 'الأثر: ' + t.impact + ' · لو مااتنفذتش: ' + t.risk;
+}
+function prioStatusPill(it){
+  const s = PRIO_STATUS[it.status];
+  if (!s) return '';
+  const cls = it.status === 'done' ? 'ok' : it.status === 'deferred' ? 'wait' : 'no';
+  let txt = s.name;
+  if (it.reason) txt += ' · ' + it.reason;
+  return '<span class="prio-pill ' + cls + '">' + esc(txt) + '</span>';
+}
+function prioRow(it){
+  const ph = prioPhase(it.phase);
+  const ty = prioType(it.type);
+  const closed = !!it.status;
+  const meta = [];
+  if (it.owner) meta.push(esc(it.owner));
+  if (ph) meta.push('<span class="badge">' + esc(ph.name) + '</span>');
+  if (ty) meta.push(esc(ty.name));
+  if (it.movedFrom) meta.push('<span class="badge2">مرحّلة</span>');
+  let body = '';
+  if (it.movedFrom && it.movedReason) {
+    body += '<div class="prio-note">مرحّلة من ' + esc(prioDateLabel(it.movedFrom)) + ' · السبب: ' + esc(it.movedReason) + '</div>';
+  }
+  if (ty) body += '<div class="prio-impact">' + esc(prioImpactLine(it)) + '</div>';
+  if (closed) {
+    body += '<div class="prio-closed">' + prioStatusPill(it) + '</div>';
+  } else {
+    body += `<div class="prio-actions">
+        <button type="button" data-prio-done="${it.id}">تم</button>
+        <button type="button" data-prio-defer="${it.id}">اتأجل</button>
+        <button type="button" data-prio-no="${it.id}">مش هينفع</button>
+      </div>`;
+  }
+  return `<div class="prio-row ${closed ? 'closed' : ''}">
+      <div class="prio-top">
+        <span class="prio-time num">${esc(it.at || '—')}</span>
+        <b>${esc(it.text || '')}</b>
+      </div>
+      <div class="prio-meta">${meta.join(' · ')}</div>
+      ${body}
+    </div>`;
+}
+function prioDateLabel(d){
+  const dt = new Date(String(d) + 'T00:00:00');
+  if (isNaN(dt.getTime())) return String(d || '');
+  return dt.toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' });
+}
+function prioSummaryText(){
+  const list = prioToday();
+  const c = prioCounts(list);
+  const d = new Date();
+  const label = d.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  let t = 'أولويات اليوم · ' + label + '\n';
+  t += 'تم ' + c.done + ' · اتأجل ' + c.deferred + ' · مش هينفع ' + c.no + ' · لسه مفتوح ' + c.open + '\n';
+  const block = function (title, arr) {
+    if (!arr.length) return '';
+    let s = '\n' + title + ' (' + arr.length + '):\n';
+    arr.forEach(function (it) {
+      s += '• ' + (it.at ? it.at + ' · ' : '') + (it.text || '');
+      if (it.owner) s += '، ' + it.owner;
+      if (it.reason) s += '، السبب: ' + it.reason;
+      s += '\n';
+    });
+    return s;
+  };
+  t += block('تم', list.filter(i => i.status === 'done'));
+  t += block('اتأجل', list.filter(i => i.status === 'deferred'));
+  t += block('مش هينفع', list.filter(i => i.status === 'no'));
+  t += block('لسه مفتوح', list.filter(i => !i.status));
+  return t;
+}
+let PRIO_FILTER = '';
+function renderPriorities(){
+  const list = prioToday();
+  const c = prioCounts(list);
+  const d = new Date();
+  const label = d.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const pct = list.length ? Math.round((c.done + c.deferred + c.no) / list.length * 100) : 0;
+  const filtered = PRIO_FILTER ? list.filter(it => it.phase === PRIO_FILTER) : list;
+  const canAdd = prioCanAdd(list);
+
+  let html = `<div class="card">
+      <div class="h">
+        <div><h2>أولويات اليوم</h2><div class="sub">${esc(label)}</div></div>
+        <div class="num" style="font-size:22px;font-weight:700;color:var(--accent)">${list.length}/${PRIO_MAX}</div>
+      </div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <div class="kpis">
+        <div class="kpi"><div class="k">تم</div><div class="v num">${c.done}</div></div>
+        <div class="kpi"><div class="k">اتأجل</div><div class="v num" style="color:var(--warn)">${c.deferred}</div></div>
+        <div class="kpi"><div class="k">مش هينفع</div><div class="v num" style="color:var(--bad)">${c.no}</div></div>
+        <div class="kpi"><div class="k">لسه مفتوح</div><div class="v num">${c.open}</div></div>
+      </div>
+    </div>`;
+
+  html += `<div class="chips">
+      <button data-prio-filter="" class="${PRIO_FILTER === '' ? 'on' : ''}">الكل</button>
+      ${PRIO_PHASES.map(p => `<button data-prio-filter="${p.id}" class="${PRIO_FILTER === p.id ? 'on' : ''}">${esc(p.name)}</button>`).join('')}
+    </div>`;
+
+  if (!filtered.length) {
+    html += `<div class="card"><div class="empty">${list.length ? 'مفيش أولويات بالوسم ده.' : 'مفيش أولويات لسه. أضف أول أولوية لليوم.'}</div></div>`;
+  } else {
+    html += `<div class="card tight">${filtered.map(prioRow).join('')}</div>`;
+  }
+
+  html += canAdd
+    ? `<div class="card"><div class="btn-row one"><button class="btn primary" id="prio-add">+ أولوية جديدة</button></div>
+        <div class="sub muted" style="font-size:12px;margin-top:8px;text-align:center">الحد ${PRIO_MAX} أولويات في اليوم.</div></div>`
+    : `<div class="card"><div class="sub muted" style="font-size:12.5px;line-height:1.6;text-align:center">وصلت للحد الأقصى ${PRIO_MAX} أولويات. اقفل واحدة الأول عشان تضيف غيرها.</div></div>`;
+
+  html += `<div class="btn-row" style="margin:-2px 0 12px">
+      <button class="btn" id="prio-backup">نسخة احتياطية</button>
+      <button class="btn" id="prio-restore">استرجاع</button>
+    </div>
+    <input type="file" id="prio-file" accept="application/json" style="display:none">`;
+
+  if (list.length) {
+    html += `<div class="card"><div class="btn-row one"><button class="btn wa" id="prio-wa">
+        <svg viewBox="0 0 24 24"><path d="M4 20l1.2-3.6A8 8 0 1 1 8 19.2L4 20z"/><path d="M9 10c.5 2 2.5 4 4.5 4.5"/></svg>
+        ملخص واتساب</button></div></div>`;
+  }
+
+  const past = Object.keys(prioDays()).filter(k => k < today() && (prioDays()[k] || []).length).sort().reverse();
+  if (past.length) {
+    html += `<div class="card tight"><div class="eyebrow">أيام فاتت</div>
+      ${past.slice(0, 5).map(function (k) {
+        const cc = prioCounts(prioDays()[k]);
+        return `<button class="logrow" data-prio-day="${k}" style="width:100%;text-align:start;background:none;border:0;border-bottom:1px solid var(--line)">
+            <div class="lt"><b>${esc(prioDateLabel(k))}</b><span class="num">تم ${cc.done} · اتأجل ${cc.deferred} · مش هينفع ${cc.no}</span></div>
+            <span class="badge">${cc.total}</span>
+          </button>`;
+      }).join('')}
+    </div>`;
+  }
+
+  $('#view-priorities').innerHTML = html;
+}
+function prioSync(){
+  if (TAB === 'priorities') renderPriorities();
+}
+function openPrioForm(){
+  const list = prioToday();
+  if (!prioCanAdd(list)) { toast('وصلت للحد الأقصى ' + PRIO_MAX + ' أولويات'); return; }
+  openSheet(`
+    <div class="sheet-head"><button id="sheet-back">→ رجوع</button><div style="flex:1"></div></div>
+    <h3>أولوية جديدة</h3>
+    <div class="sheet-sub">اكتب الأولوية وحدد مسؤولها ووقتها. الأثر التشغيلي بيتولد من نوع البند.</div>
+    <div class="field"><label>الأولوية</label>
+      <input class="in" id="p-text" placeholder="مثال: مراجعة حرارة التلاجات قبل الذروة"></div>
+    <div class="field"><label>المسؤول</label>
+      <input class="in" id="p-owner" placeholder="اسم المسؤول"></div>
+    <div class="field"><label>الوقت</label>
+      <input class="in" id="p-at" type="time"></div>
+    <div class="field"><label>نوع البند (منه بيتولد الأثر)</label>
+      <select class="in" id="p-type">
+        ${PRIO_TYPES.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}
+      </select></div>
+    <div class="field"><label>وسم المرحلة (اختياري)</label>
+      <select class="in" id="p-phase">
+        <option value="">بدون</option>
+        ${PRIO_PHASES.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}
+      </select></div>
+    <div class="preview" id="p-impact"></div>
+    <div class="btn-row one"><button class="btn primary" id="p-save">أضف الأولوية</button></div>`);
+  setTimeout(function () {
+    const sel = $('#p-type');
+    if (sel) {
+      const upd = function () {
+        const t = prioType(sel.value);
+        const box = $('#p-impact');
+        if (box && t) box.textContent = 'الأثر: ' + t.impact + '\nلو مااتنفذتش: ' + t.risk;
+      };
+      sel.addEventListener('change', upd);
+      upd();
+    }
+  }, 0);
+}
+function prioSave(){
+  const text = ($('#p-text') && $('#p-text').value || '').trim();
+  const owner = ($('#p-owner') && $('#p-owner').value || '').trim();
+  const at = ($('#p-at') && $('#p-at').value || '').trim();
+  const type = ($('#p-type') && $('#p-type').value || 'guest');
+  const phase = ($('#p-phase') && $('#p-phase').value || '');
+  if (!text) { toast('اكتب نص الأولوية'); return; }
+  if (!owner) { toast('اكتب اسم المسؤول'); return; }
+  const list = prioToday();
+  if (!prioCanAdd(list)) { toast('وصلت للحد الأقصى ' + PRIO_MAX + ' أولويات'); return; }
+  prioRaw(today()).push({ id: uid(), text: text, owner: owner, at: at, type: type, phase: phase, status: '', reason: '', closedAt: '', movedFrom: '', movedReason: '' });
+  save(); closeSheet(); renderPriorities();
+  toast('اتضافت الأولوية');
+}
+function prioSetDone(id){
+  const it = prioItem(id);
+  if (!it) return;
+  it.status = 'done'; it.reason = ''; it.closedAt = nowHM();
+  save(); renderPriorities(); toast('اتقفلت: تم');
+}
+function prioReasonSheet(id, status){
+  const it = prioItem(id);
+  if (!it) return;
+  openSheet(`
+    <div class="sheet-head"><button id="sheet-back">→ رجوع</button><div style="flex:1"></div></div>
+    <h3>${status === 'deferred' ? 'اتأجل بسبب' : 'مش هينفع بسبب'}</h3>
+    <div class="sheet-sub">${esc(it.text || '')}</div>
+    <div class="field"><label>السبب (إجباري)</label>
+      <textarea class="in" id="p-reason" rows="2" placeholder="اكتب السبب باختصار"></textarea></div>
+    <div class="btn-row one"><button class="btn primary" id="p-reason-save">حفظ</button></div>`);
+  SHEET_PRIO = id + '|' + status;
+}
+function prioReasonSave(){
+  const parts = String(SHEET_PRIO || '').split('|');
+  const id = parts[0], status = parts[1];
+  const it = prioItem(id);
+  const box = $('#p-reason');
+  const reason = box ? box.value.trim() : '';
+  if (!it) return;
+  if (!reason) { toast('السبب إجباري'); return; }
+  it.status = status; it.reason = reason; it.closedAt = nowHM();
+  save(); closeSheet(); renderPriorities();
+  toast(status === 'deferred' ? 'اتأجلت' : 'اتقفلت: مش هينفع');
+}
+function prioBackup(){
+  const days = prioDays();
+  downloadFile('shams-baron-priorities-' + today() + '.json', JSON.stringify({ app: 'shams-baron', kind: 'priorities', priorities: { days: days } }, null, 2), 'application/json');
+  toast('اتحفظت النسخة');
+}
+function prioRestoreFile(text){
+  let data;
+  try { data = JSON.parse(text); } catch (e) { toast('الملف مش صالح'); return; }
+  const src = data && data.priorities ? data.priorities : (data && data.days ? data : null);
+  if (!src || !src.days) { toast('الملف مش نسخة أولويات'); return; }
+  DB.priorities = { days: src.days };
+  save(); renderPriorities();
+  toast('اتسترجعت الأولويات');
+}
+function prioDaySheet(date){
+  const list = prioList(date);
+  const c = prioCounts(list);
+  const rows = list.map(function (it) {
+    return `<div class="op-issue">
+        <div style="flex:1;min-width:0">
+          <b style="font-size:13.5px">${esc(it.at || '—')} · ${esc(it.text || '')}</b>
+          <div class="sub muted" style="font-size:12.5px;line-height:1.6">${esc(it.owner || '')}${it.reason ? ' · السبب: ' + esc(it.reason) : ''}</div>
+        </div>
+        <span class="${it.status === 'done' ? 'badge' : it.status ? 'badge2' : 'badge'}">${esc(it.status ? PRIO_STATUS[it.status].name : 'مفتوح')}</span>
+      </div>`;
+  }).join('');
+  openSheet(`
+    <div class="sheet-head"><button id="sheet-back">→ رجوع</button><div style="flex:1"></div></div>
+    <h3>أولويات ${esc(prioDateLabel(date))}</h3>
+    <div class="sheet-sub num">تم ${c.done} · اتأجل ${c.deferred} · مش هينفع ${c.no} · مفتوح ${c.open}</div>
+    ${rows || '<div class="empty">مفيش أولويات.</div>'}`);
+}
+
 /* ============ settings / data ============ */
 function csvCell(v){
   const s = String(v == null ? '' : v);
@@ -2148,6 +2516,7 @@ document.addEventListener('click', e => {
     if (TAB === 'loyalty') renderLoyalty();
     if (TAB === 'calc') renderCalc();
     if (TAB === 'opening') renderOpening();
+    if (TAB === 'priorities') renderPriorities();
     return;
   }
 
@@ -2194,6 +2563,28 @@ document.addEventListener('click', e => {
     if (h) { const t = openingSummaryText(h); waLogAdd({ id: 'opening', name: 'ملخص الافتتاح', text: t, phone: '' }); openWhatsApp(t); }
     return;
   }
+
+  /* --- priorities --- */
+  const pf = e.target.closest('[data-prio-filter]');
+  if (pf) { PRIO_FILTER = pf.dataset.prioFilter || ''; renderPriorities(); return; }
+  const pd = e.target.closest('[data-prio-done]');
+  if (pd) { prioSetDone(pd.dataset.prioDone); return; }
+  const pdef = e.target.closest('[data-prio-defer]');
+  if (pdef) { prioReasonSheet(pdef.dataset.prioDefer, 'deferred'); return; }
+  const pno = e.target.closest('[data-prio-no]');
+  if (pno) { prioReasonSheet(pno.dataset.prioNo, 'no'); return; }
+  if (e.target.closest('#prio-add')) { openPrioForm(); return; }
+  if (e.target.closest('#p-save')) { prioSave(); return; }
+  if (e.target.closest('#p-reason-save')) { prioReasonSave(); return; }
+  if (e.target.closest('#prio-backup')) { prioBackup(); return; }
+  if (e.target.closest('#prio-restore')) { const pf2 = $('#prio-file'); if (pf2) pf2.click(); return; }
+  if (e.target.closest('#prio-wa')) {
+    const txt = prioSummaryText();
+    waLogAdd({ id: 'priorities', name: 'ملخص الأولويات', text: txt, phone: '' });
+    openWhatsApp(txt); return;
+  }
+  const pday = e.target.closest('[data-prio-day]');
+  if (pday) { prioDaySheet(pday.dataset.prioDay); return; }
 
   /* --- calc --- */
   const cv = e.target.closest('[data-cview]');
@@ -2486,6 +2877,12 @@ document.addEventListener('change', e => {
     return;
   }
   if (el.id === 'op-start') { opening().startedAt = el.value; save(); return; }
+  if (el.id === 'prio-file' && el.files && el.files[0]) {
+    const fr = new FileReader();
+    fr.onload = () => prioRestoreFile(String(fr.result));
+    fr.readAsText(el.files[0]);
+    return;
+  }
   if (el.id === 'op-file' && el.files && el.files[0]) {
     const fr = new FileReader();
     fr.onload = () => openRestoreFile(String(fr.result));
