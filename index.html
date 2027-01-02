@@ -2117,12 +2117,15 @@ function authCanSeeLog(it){
 }
 function authSetUser(id){ authStore().current = id || ''; save(); renderPriorities(); }
 function authAddUser(name, role, pin, team){
+  /* الحارس جوه الدالة نفسها: إضافة حساب مسموحة للمدير، أو على جهاز لسه مفيش فيه حسابات (أول تشغيل).
+     مش في الشاشة ولا في المنادي — أي منادي جديد بيعدّي من هنا. */
+  const list = authUsers();
+  if (list.length && !authCan('users.manage')) return 'إدارة الحسابات للمدير بس';
   const nm = String(name || '').trim();
   if (!nm) return 'الاسم إجباري';
   if (!AUTH_ROLES[role]) return 'اختار الدور';
   const p = String(pin || '').trim();
   if (!/^\d{4}$/.test(p)) return 'الـPIN لازم ٤ أرقام بالظبط';
-  const list = authUsers();
   if (list.some(function (u) { return u.name === nm; })) return 'الاسم ده موجود بالفعل';
   list.push({ id: uid(), name: nm, role: role, team: String(team || '').trim(), pin: btoa(p), active: true, pinFails: 0, locked: false });
   save();
