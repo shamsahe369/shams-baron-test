@@ -2472,6 +2472,7 @@ function prioLog(it, type, by, note, extra){
     refAt: (function () { const r = prioDelayRef(it, a.code); return r.at; })(),
     delayReferenceType: prioDelayRef(it, a.code).type,
     delayReferenceAt: prioDelayRef(it, a.code).at,
+    eid: 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
     v: 3, type: type, by: actorName
   };
   it.logVersion = 3;
@@ -2520,33 +2521,100 @@ function prioEvents(it){
       due: raw.due || it.at || '',
       note: raw.note || '',
       refAt: raw.refAt || null,
-      delayReferenceType: raw.delayReferenceType || (function () {
-        const a = raw.action || a0(raw);
-        return (a === 'DEFERRED' || a === 'CLOSED_UNABLE') ? 'NONE' : 'SCHEDULED';
-      })(),
-      delayReferenceAt: raw.delayReferenceAt || (function () {
-        const a = raw.action || a0(raw);
-        return (a === 'DEFERRED' || a === 'CLOSED_UNABLE') ? null : prioScheduledTime(it);
-      })(),
+      eid: raw.eid || ('L' + (raw.action || '') + '|' + (raw.recordedAt || (raw.d || '') + 'T' + (raw.t || '')) + '|' + (raw.actor || raw.by || '')),
+      /* المرجع بيتحفظ وقت الكتابة ومايتحسبش تاني. الحساب للمدخلات القديمة اللي ملهاش نوع محفوظ بس */
+      delayReferenceType: (raw.delayReferenceType === 'NONE' || raw.delayReferenceType === 'SCHEDULED' || raw.delayReferenceType === 'RESCHEDULED')
+        ? raw.delayReferenceType
+        : (function () {
+            const a = raw.action || a0(raw);
+            return (a === 'DEFERRED' || a === 'CLOSED_UNABLE' || a === 'REOPENED') ? 'NONE' : 'SCHEDULED';
+          })(),
+      delayReferenceAt: (raw.delayReferenceType === 'NONE' || raw.delayReferenceType === 'SCHEDULED' || raw.delayReferenceType === 'RESCHEDULED')
+        ? (raw.delayReferenceAt || null)
+        : (function () {
+            const a = raw.action || a0(raw);
+            return (a === 'DEFERRED' || a === 'CLOSED_UNABLE' || a === 'REOPENED') ? null : prioScheduledTime(it);
+          })(),
       schemaVersion: raw.v || 1,
       type: key || '', by: raw.by || raw.actor || ''
     };
+  }).sort(function (a, b) {
+    /* ترتيب ثابت بعد إعادة التحميل: وقت التسجيل ثم وقت الكتابة */
+    const ka = String(a.recordedAt || '') + '|' + String(a.ts || 0).padStart(15, '0');
+    const kb = String(b.recordedAt || '') + '|' + String(b.ts || 0).padStart(15, '0');
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
   });
 }
-function prioAuditRecord(it){
+/* دورة المهمة كاملة: نسخ الترحيل بتتجمع في سلسلة واحدة، وكل حدث بيتحسب مرة واحدة */
+function prioLineage(){
+  const days = prioDays();
+  const byId = {};
+  const all = [];
+  const referenced = {};
+  Object.keys(days).sort().forEach(function (d) {
+    (days[d] || []).forEach(function (it) {
+      if (!it || !it.id) return;
+      byId[it.id] = it;
+      all.push(it);
+      if (it.movedFrom) referenced[it.movedFrom] = 1;
+    });
+  });
+  const rootOf = function (it) {
+    let cur = it, guard = 0;
+    while (cur && cur.movedFrom && byId[cur.movedFrom] && guard < 100) { cur = byId[cur.movedFrom]; guard++; }
+    return it.rootId || cur.rootId || cur.id || it.id;
+  };
+  const groups = {};
+  all.forEach(function (it) {
+    const r = rootOf(it);
+    if (!groups[r]) groups[r] = { root: r, items: [], events: [], seen: {}, head: null };
+    const g = groups[r];
+    g.items.push(it);
+    if (!referenced[it.id]) g.head = it; /* آخر نسخة: اللي مفيش نسخة بتشاور عليها */
+    prioEvents(it).forEach(function (e) {
+      const key = e.eid || (e.action + '|' + e.recordedAt + '|' + (e.actor || ''));
+      if (g.seen[key]) return;
+      g.seen[key] = 1;
+      g.events.push(e);
+    });
+  });
+  Object.keys(groups).forEach(function (r) {
+    const g = groups[r];
+    if (!g.head) g.head = g.items[g.items.length - 1];
+    g.events.sort(function (a, b) {
+      const ka = String(a.recordedAt || '') + '|' + String(a.ts || 0).padStart(15, '0');
+      const kb = String(b.recordedAt || '') + '|' + String(b.ts || 0).padStart(15, '0');
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
+  });
+  return groups;
+}
+function prioAuditRecord(it, events){
   const f = it.followUp;
   const refDate = f && f.date ? f.date : (it.createdAt || today());
   const refTime = f && f.date ? (PRIO_SHIFT_TIME[f.shift] || it.at || '00:00') : (it.at || '00:00');
+  const evs = Array.isArray(events) ? events : prioEvents(it);
+  const st = it.status || 'open';
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
+    taskId: it.id || '', rootId: it.rootId || it.id || '',
     task: it.text || '',
+    status: st,
+    statusLabel: it.status ? ((PRIO_STATUS[it.status] && PRIO_STATUS[it.status].name) || it.status) : 'مفتوح',
+    owner: it.owner || '', owner0: it.owner0 || '', team: it.team || '',
+    sensitive: !!it.sensitive,
+    pending: it.pending || null,
+    reopenReason: it.reopenReason || '',
+    day: it.day || it.createdAt || '',
+    carriedTimes: prioCarries(it),
     scheduledTime: prioScheduledTime(it),
     currentDueTime: refDate + 'T' + refTime + ':00',
     rescheduled: !!(f && f.date),
     lateRecordingThresholdMinutes: prioLateThreshold(),
-    events: prioEvents(it).map(function (e) {
+    events: evs.map(function (e) {
       return {
         schemaVersion: e.schemaVersion,
+        eid: e.eid || '',
         action: e.action, labelShort: e.labelShort, statusLabel: e.statusLabel,
         actor: e.actor || null, onBehalf: e.onBehalf || null, department: e.department || null,
         recordedAt: e.recordedAt, approvedBy: e.approvedBy || null,
@@ -2721,7 +2789,7 @@ function prioRoll(){
       const copy = Object.assign({}, it, {
         id: uid(), status: '', reason: '', closedAt: '', decision: '', approval: '', approvalBy: '',
         done: null, alertAt: '',
-        carried: false, day: t, createdAt: it.createdAt || d,
+        carried: false, day: t, createdAt: it.createdAt || d, rootId: it.rootId || it.id,
         carryLog: (Array.isArray(it.carryLog) ? it.carryLog.slice() : []).concat([{ date: t, reason: reason }]),
         movedFrom: d, movedReason: reason
       });
@@ -3170,8 +3238,9 @@ function prioSave(){
     status: '', reason: '', closedAt: '', decision: '', approval: '', approvalBy: '',
     createdAt: prioOpDay(), carryLog: [], movedFrom: '', movedReason: '',
     permission: null, gov: null, violation: null, carried: false, done: null, alertAt: '', log: [],
-    team: authTeam(), sensitive: sensitive, pending: null
+    team: authTeam(), sensitive: sensitive, pending: null, rootId: ''
   };
+  item.rootId = item.id;
   prioLog(item, 'created', '', '', {});
   prioRaw(prioOpDay()).push(item);
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
@@ -3747,12 +3816,15 @@ function prioBackup(){
   if (!authRequire('export.all', 'التصدير للمدير ومدير الفرع بس')) return;
   const audit = [];
   const records = [];
-  Object.keys(prioDays()).sort().forEach(function (d) {
-    prioDays()[d].forEach(function (it) {
-      prioEvents(it).forEach(function (e) { audit.push(prioLogSentence(it, e)); });
-      if ((it.log || []).length) records.push(prioAuditRecord(it));
-    });
+  const groups = prioLineage();
+  Object.keys(groups).forEach(function (k) {
+    const g = groups[k];
+    const head = g.head;
+    if (!head || !g.events.length) return;
+    g.events.forEach(function (e) { audit.push(prioLogSentence(head, e)); });
+    records.push(prioAuditRecord(head, g.events));
   });
+  records.sort(function (a, b) { return String(a.day) < String(b.day) ? -1 : String(a.day) > String(b.day) ? 1 : 0; });
   downloadFile('shams-baron-priorities-' + today() + '.json', JSON.stringify({ app: 'shams-baron', kind: 'priorities', generatedAt: today() + ' ' + nowHM(), lateRecordingThresholdMinutes: prioLateThreshold(), audit: audit, auditRecords: records, setupLog: DB.setupLog || [], restoreLog: DB.restoreLog || [], auth: { users: authUsers() }, priorities: { days: prioDays(), phones: prioPhones() } }, null, 2), 'application/json');
   toast('اتحفظت النسخة');
 }
