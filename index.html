@@ -3140,7 +3140,9 @@ function renderPriorities(){
     (opDay !== today() ? ' · وردية ' + opShift.name : '');
   const pct = c.total ? Math.round(c.closed / c.total * 100) : 0;
   const filtered = PRIO_FILTER ? list.filter(it => it.phase === PRIO_FILTER) : list;
-  const canAdd = prioCanAdd(list) && authCan('task.create');
+  const canCreate = authCan('task.create');
+  const atLimit = !prioCanAdd(list);
+  const canAdd = canCreate && !atLimit;
 
   const me = authMe();
   const authBar = `<div class="card" style="padding:10px 14px">
@@ -3222,15 +3224,19 @@ function renderPriorities(){
     </div>`;
 
   if (!filtered.length) {
-    html += `<div class="card"><div class="empty">${list.length ? 'مفيش أولويات بالوسم ده.' : 'مفيش أولويات لسه. أضف أول أولوية لليوم.'}</div></div>`;
+    html += `<div class="card"><div class="empty">${list.length ? 'مفيش أولويات بالوسم ده.' : (canCreate ? 'مفيش أولويات لسه. أضف أول أولوية لليوم.' : 'مفيش أولويات لسه.')}</div></div>`;
   } else {
     html += `<div class="card tight">${filtered.map(prioRow).join('')}</div>`;
   }
 
-  html += canAdd
-    ? `<div class="card"><div class="btn-row one"><button class="btn primary" id="prio-add">+ أولوية جديدة</button></div>
-        <div class="sub muted" style="font-size:12px;margin-top:8px;text-align:center">الحد ${PRIO_MAX} أولويات جديدة في اليوم. المرحّلة مش محسوبة في الحد.</div></div>`
-    : `<div class="card"><div class="sub muted" style="font-size:12.5px;line-height:1.6;text-align:center">وصلت للحد الأقصى ${PRIO_MAX} أولويات جديدة النهاردة.${c.carried ? '<br>فيه ' + c.carried + ' مهمة مرحّلة ظاهرة هنا ومش محسوبة في الحد.' : ''}</div></div>`;
+  if (!canCreate) {
+    /* الدور ده مالوش إنشاء مهام — مفيش زر ومفيش رسالة حد أقصى */
+  } else if (atLimit) {
+    html += `<div class="card"><div class="sub muted" style="font-size:12.5px;line-height:1.6;text-align:center">وصلت للحد الأقصى ${PRIO_MAX} أولويات جديدة النهاردة.${c.carried ? '<br>فيه ' + c.carried + ' مهمة مرحّلة ظاهرة هنا ومش محسوبة في الحد.' : ''}</div></div>`;
+  } else {
+    html += `<div class="card"><div class="btn-row one"><button class="btn primary" id="prio-add">+ أولوية جديدة</button></div>
+        <div class="sub muted" style="font-size:12px;margin-top:8px;text-align:center">الحد ${PRIO_MAX} أولويات جديدة في اليوم. المرحّلة مش محسوبة في الحد.</div></div>`;
+  }
 
   html += `<div class="btn-row" style="margin:-2px 0 12px">
       <button class="btn" id="prio-backup">نسخة احتياطية</button>
@@ -3336,6 +3342,18 @@ function prioSave(){
   toast('اتضافت الأولوية');
 }
 /* حارس الإغلاق التنفيذي: المهمة بتتقفل باسم اللي نفّذ بس — نفس الشرط في كل مسارات الحفظ */
+/* الإغلاق بره الوردية مسموح — بيتسجل تلقائياً بالوقت والحساب، من غير أي خانة جديدة للموظف */
+function prioShiftCloseNote(it){
+  try {
+    /* وردية المهمة = وردية ميعادها المحجوز (at) على يومها، مش لحظة إنشائها */
+    const day = String(it.day || it.createdAt || today());
+    const atMs = new Date(day + 'T' + (it.at || '00:00') + ':00').getTime();
+    const ts = prioShiftAt(isNaN(atMs) ? Date.now() : atMs);
+    const now = prioShiftAt(Date.now());
+    if (!ts || prioSameShift(ts, now)) return '';
+    return 'اتقفلت خارج الوردية — الوردية الحالية ' + now.name + ' · وقت الإغلاق ' + nowHM() + ' · ' + (authName() || 'بدون حساب');
+  } catch (e) { return ''; }
+}
 function prioCloseGuard(it){
   const owner = String((it && it.owner) || '').trim();
   if (!owner) return '';
@@ -3353,7 +3371,7 @@ function prioSetDone(id){
   it.status = 'done'; it.reason = ''; it.decision = 'تم'; it.approval = '';
   it.closedAt = nowHM();
   it.violation = null;
-  prioLog(it, 'done', it.owner || '', 'اتقفلت: تم');
+  prioLog(it, 'done', it.owner || '', ('اتقفلت: تم' + (prioShiftCloseNote(it) ? ' — ' + prioShiftCloseNote(it) : '')));
   save(); renderPriorities(); toast('اتقفلت: تم');
 }
 /* علامة «بتأثر على الخدمة أو خطة الوردية»: تتحط من المشرف وطالع، وتتشال بقرار المدير بس */
@@ -3464,7 +3482,8 @@ function prioDoneSave(){
   it.violation = null;
   it.done = { at: today() + ' ' + it.closedAt, result: result, measures: measures, limits: limits, checks: checks };
   prioLog(it, 'reading', measures.by || it.owner || '', prioDoneLine(it), {});
-  prioLog(it, 'done', it.owner || '', '', { reason: result });
+  const __scn = prioShiftCloseNote(it);
+  prioLog(it, 'done', it.owner || '', __scn, { reason: result });
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اتقفلت: تم · القراءة والحدود اتحفظت');
 }
@@ -3720,7 +3739,7 @@ function prioDecisionSave(){
   if (pick === 'no' && prioIsCritical(it)) it.approval = by;
   it.closedAt = nowHM();
   if (pick === 'done') it.done = { at: today() + ' ' + it.closedAt, result: note, measures: {}, limits: {}, checks: [] };
-  prioLog(it, pick, onBehalfD, '', { reason: note });
+  prioLog(it, pick, onBehalfD, (pick === 'done' ? prioShiftCloseNote(it) : ''), { reason: note });
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اتحفظ القرار: ' + PRIO_STATUS[pick].name);
 }
