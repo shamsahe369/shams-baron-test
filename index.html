@@ -203,7 +203,7 @@ nav button.on{color:var(--accent)}
 .sheet .grab{width:38px;height:4px;background:var(--line-2);border-radius:99px;margin:0 auto 12px}
 .sheet h3{margin:0 0 4px;font-size:18px}
 .sheet .sheet-sub{color:var(--muted);font-size:13px;margin-bottom:14px}
-.toast{position:fixed;top:calc(74px + env(safe-area-inset-top));bottom:auto;left:50%;transform:translateX(-50%) translateY(-8px);background:var(--ink);color:#fff;padding:8px 14px;border-radius:11px;font-size:13px;opacity:0;pointer-events:none;transition:.18s;z-index:90;white-space:normal;text-align:center;line-height:1.5;max-width:92vw;width:max-content}
+.toast{position:fixed;top:calc(158px + env(safe-area-inset-top));bottom:auto;left:50%;transform:translateX(-50%) translateY(-8px);background:var(--ink);color:#fff;padding:8px 14px;border-radius:11px;font-size:13px;opacity:0;pointer-events:none;transition:.18s;z-index:90;white-space:normal;text-align:center;line-height:1.5;max-width:92vw;width:max-content}
 .toast.on{opacity:1;transform:translateX(-50%)}
 .empty{text-align:center;color:var(--muted);font-size:13.5px;padding:26px 10px}
 @media(min-width:640px){ .kpis{grid-template-columns:repeat(4,1fr)} }
@@ -851,6 +851,13 @@ function defaults(){
 }
 function mergeDB(base, saved){
   const out = Object.assign({}, base, saved || {});
+  /* ملف مفيهوش حسابات مايمسحش حسابات الجهاز — الحسابات بتيجي من ملف نقل الجهاز بس */
+  if (!saved || !saved.auth || !Array.isArray(saved.auth.users)) {
+    out.auth = (typeof DB !== 'undefined' && DB && DB.auth) ? DB.auth : base.auth;
+  }
+  if (!saved || !Array.isArray(saved.authLog)) {
+    out.authLog = (typeof DB !== 'undefined' && DB && Array.isArray(DB.authLog)) ? DB.authLog : (base.authLog || []);
+  }
   out.settings = Object.assign({}, base.settings, (saved && saved.settings) || {});
   out.loyalty = Object.assign({}, base.loyalty, (saved && saved.loyalty) || {});
   out.wa = (saved && saved.wa) || {};
@@ -4185,11 +4192,29 @@ function downloadFile(name, text, mime){
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 3000);
 }
+/* استرجاع كل البيانات من الإعدادات — الحارس جوه الدالة، مش على زر الملف */
+function importAllData(text){
+  if (!authRequire('settings.edit', 'استرجاع البيانات للمدير بس')) return false;
+  let data;
+  try { data = JSON.parse(String(text || '')); } catch (e) { toast('الملف مش صالح'); return false; }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) { toast('الملف مش صالح'); return false; }
+  DB = mergeDB(defaults(), data);
+  save(); closeSheet(); go('day');
+  toast('اتسترجع البيانات');
+  return true;
+}
 function exportData(){
-  downloadFile('shams-baron-' + today() + '.json', JSON.stringify(DB, null, 2), 'application/json');
-  toast('اتحفظت النسخة');
+  if (!authRequire('export.all', 'التصدير للمدير ومدير الفرع بس')) return;
+  /* التصدير الكامل مابيطلعش أي أثر للحسابات: لا pinHash ولا pinSalt ولا سجلات حسابات */
+  const copy = JSON.parse(JSON.stringify(DB));
+  delete copy.auth;
+  delete copy.authLog;
+  copy.note = 'الملف ده مفيهوش حسابات ولا PIN — الحسابات بتتنقل في ملف نقل الجهاز للمدير بس.';
+  downloadFile('shams-baron-' + today() + '.json', JSON.stringify(copy, null, 2), 'application/json');
+  toast('اتحفظت النسخة — بدون حسابات');
 }
 function exportCustomersCSV(){
+  if (!authRequire('export.all', 'تصدير العملاء للمدير ومدير الفرع بس')) return;
   const rows = [['الاسم', 'الموبايل', 'الزيارات', 'النقاط', 'الإنفاق', 'المستوى', 'آخر زيارة', 'موافق على العروض']];
   loyalty().customers.forEach(c => rows.push([
     c.name || '', c.phone || '', num(c.visits), num(c.points), num(c.spend), tierOf(c.points).label, c.last || '', c.consent === true ? 'نعم' : 'لا'
@@ -4208,6 +4233,7 @@ function exportDishesCSV(){
   toast('اتصدّر ' + DB.dishes.length + ' طبق');
 }
 function exportMessagesCSV(){
+  if (!authRequire('export.all', 'تصدير الرسائل للمدير ومدير الفرع بس')) return;
   const rows = [['التاريخ', 'النموذج', 'الموبايل', 'النص']];
   (DB.waLog || []).forEach(l => rows.push([
     new Date(l.ts).toLocaleString('ar-EG'), l.name || '', l.phone || '', l.text || ''
@@ -4216,6 +4242,7 @@ function exportMessagesCSV(){
   toast('اتصدّرت ' + (DB.waLog || []).length + ' رسالة');
 }
 function importCustomersCSV(text){
+  if (!authRequire('settings.edit', 'استيراد العملاء للمدير بس')) return;
   const rows = parseCSV(text);
   if (!rows.length) { toast('الملف فاضي'); return; }
   const head = rows[0].map(h => normText(h));
@@ -4248,6 +4275,7 @@ function importCustomersCSV(text){
   renderLoyalty();
 }
 function demoData(){
+  if (!authRequire('settings.edit', 'البيانات التجريبية للمدير بس')) return;
   DB.settings.place = 'مطعم النخيل';
   DB.dishes = [
     { id: uid(), name: 'برجر لحم', price: 300, portions: 1, mode: 'delivery', pack: 3, waste: 2, items: [
@@ -4295,8 +4323,14 @@ function demoData(){
   go('loyalty');
 }
 function resetAll(){
+  if (!authRequire('settings.edit', 'تصفير البيانات للمدير بس')) return;
   if (!confirm('تصفير كل البيانات (الأطباق، العملاء، الرسائل، القوالب) والرجوع لبداية نظيفة؟')) return;
+  /* الحسابات وسجلها مابيتلمسوش — ليهم مساراتهم، وتصفيرهم بيقفل التطبيق على الكل */
+  const keepAuth = authStore();
+  const keepLog = Array.isArray(DB.authLog) ? DB.authLog : [];
   DB = defaults();
+  DB.auth = keepAuth;
+  DB.authLog = keepLog;
   save();
   closeSheet();
   go('day');
@@ -4824,10 +4858,7 @@ document.addEventListener('change', e => {
   if (el.id === 'import-file' && el.files && el.files[0]) {
     const r = new FileReader();
     r.onload = () => {
-      try {
-        const data = JSON.parse(r.result);
-        DB = mergeDB(defaults(), data); save(); closeSheet(); go('day'); toast('اتسترجع البيانات');
-      } catch (err) { toast('الملف مش صالح'); }
+      try { importAllData(String(r.result)); } catch (err) { toast('الملف مش صالح'); }
     };
     r.readAsText(el.files[0]);
     return;
