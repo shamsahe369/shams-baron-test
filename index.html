@@ -2023,6 +2023,7 @@ const AUTH_CAN = {
   'refuse.request':         ['worker', 'lead'],
   'refuse.approve.ordinary':['supervisor'],
   'refuse.approve.sensitive':['manager'],
+  'approve.manager.request': ['branch'],
   'reopen.anytime':         ['manager'],
   'reopen.sameShift':       ['supervisor'],
   'approve.operational':    ['supervisor'],
@@ -2031,6 +2032,9 @@ const AUTH_CAN = {
   'export.all':             ['manager', 'branch'],
   'log.all':                ['manager', 'branch'],
   'users.manage':           ['manager'],
+  'users.unlock':           ['manager', 'branch'],
+  'flag.add':               ['supervisor', 'manager'],
+  'flag.remove':            ['manager'],
   'escalate.lead':          ['lead'],
   'escalate.supervisor':    ['supervisor'],
   'escalate.manager':       ['manager'],
@@ -2049,9 +2053,26 @@ function authStore(){
   return DB.auth;
 }
 function authUsers(){ return authStore().users; }
+function authActiveUsers(){ return authUsers().filter(function (u) { return u.active !== false; }); }
+function authUserByName(name){ const n = String(name || '').trim(); return authUsers().find(function (u) { return u.name === n; }) || null; }
+function authRoleOf(name){ const u = authUserByName(name); return u ? u.role : ''; }
+function authTeam(){ const u = authMe(); return (u && u.team) ? String(u.team) : ''; }
+/* سجل الجهاز للحسابات: مينفعش يتحذف، والإيقاف مايمسحوش */
+function authLog(action, info){
+  if (!Array.isArray(DB.authLog)) DB.authLog = [];
+  DB.authLog.unshift({
+    at: today() + ' ' + nowHM(), action: action,
+    name: (info && info.name) || '',
+    by: (info && info.by) || authName() || 'النظام',
+    note: (info && info.note) || ''
+  });
+  if (DB.authLog.length > 100) DB.authLog = DB.authLog.slice(0, 100);
+}
 function authMe(){
   const s = authStore();
-  return s.users.find(function (u) { return u.id === s.current; }) || null;
+  const u = s.users.find(function (x) { return x.id === s.current; }) || null;
+  if (u && u.active === false) return null; /* الحساب الموقوف مايفضلش داخل */
+  return u;
 }
 function authRole(){ const u = authMe(); return u ? u.role : ''; }
 function authName(){ const u = authMe(); return u ? u.name : ''; }
@@ -2086,27 +2107,75 @@ function authCanSeeLog(it){
   const u = authMe();
   if (!u) return false;
   if (u.role === 'manager' || u.role === 'branch') return true;
-  if (u.role === 'supervisor') return true; /* نطاق الوردية محتاج تعريف من صاحب الشغل */
-  if (u.role === 'lead') return String(it.owner || '') === u.name || String(it.owner0 || '') === u.name;
+  if (u.role === 'supervisor') return prioSameShift(prioTaskShift(it), prioShiftAt(Date.now()));
+  if (u.role === 'lead') {
+    const t = String(it.team || '');
+    if (t && u.team && t === String(u.team)) return true;
+    return String(it.owner || '') === u.name || String(it.owner0 || '') === u.name;
+  }
   return String(it.owner || '') === u.name || String(it.owner0 || '') === u.name;
 }
 function authSetUser(id){ authStore().current = id || ''; save(); renderPriorities(); }
-function authAddUser(name, role, pin){
+function authAddUser(name, role, pin, team){
   const nm = String(name || '').trim();
   if (!nm) return 'الاسم إجباري';
   if (!AUTH_ROLES[role]) return 'اختار الدور';
   const p = String(pin || '').trim();
-  if (p.length < 4) return 'الـPIN لازم 4 أرقام على الأقل';
+  if (!/^\d{4}$/.test(p)) return 'الـPIN لازم ٤ أرقام بالظبط';
   const list = authUsers();
   if (list.some(function (u) { return u.name === nm; })) return 'الاسم ده موجود بالفعل';
-  list.push({ id: uid(), name: nm, role: role, pin: btoa(p), active: true });
+  list.push({ id: uid(), name: nm, role: role, team: String(team || '').trim(), pin: btoa(p), active: true, pinFails: 0, locked: false });
   save();
   return '';
 }
+/* بيرجّع '' لو صح، أو رسالة الرفض */
 function authCheckPin(id, pin){
   const u = authUsers().find(function (x) { return x.id === id; });
-  if (!u) return false;
-  try { return atob(u.pin) === String(pin || '').trim(); } catch (e) { return false; }
+  if (!u) return 'الحساب مش موجود';
+  if (u.active === false) return 'الحساب موقوف — المدير يرجعه';
+  if (u.locked) return 'الحساب مقفول بعد ٥ محاولات غلط — المدير يفتحه';
+  let ok = false;
+  try { ok = atob(u.pin) === String(pin || '').trim(); } catch (e) { ok = false; }
+  if (ok) { u.pinFails = 0; save(); return ''; }
+  u.pinFails = (Number(u.pinFails) || 0) + 1;
+  if (u.pinFails >= 5) {
+    u.locked = true;
+    authLog('lock', { name: u.name, by: 'النظام', note: '٥ محاولات غلط' });
+    save();
+    return 'الحساب اتقفل بعد ٥ محاولات غلط — المدير يفتحه';
+  }
+  save();
+  return 'PIN غلط (' + u.pinFails + '/٥)';
+}
+/* فتح الحساب: المدير، ومدير الفرع لو الحساب بتاع مدير */
+function authUnlock(id){
+  const u = authUsers().find(function (x) { return x.id === id; });
+  if (!u) return;
+  if (!authCan('users.unlock')) return authRefuse('فتح الحساب للمدير، ومدير الفرع لو الحساب بتاع مدير');
+  if (u.role === 'manager' && authRole() !== 'branch') return authRefuse('حساب المدير بيفتحه مدير الفرع بس');
+  u.locked = false; u.pinFails = 0;
+  authLog('unlock', { name: u.name });
+  save(); authSheet();
+  toast('اتفتح حساب ' + u.name + ' · اتسجل في سجل الجهاز');
+}
+/* إيقاف/إرجاع حساب: المدير بس، وآخر مدير نشط مايتوقفش */
+function authToggleActive(id){
+  const u = authUsers().find(function (x) { return x.id === id; });
+  if (!u) return;
+  if (!authCan('users.manage')) return authRefuse('إدارة الحسابات للمدير بس');
+  if (u.active === false) {
+    u.active = true; u.deactivatedAt = '';
+    authLog('reactivate', { name: u.name });
+    save(); authSheet();
+    toast('اترجعت ' + u.name);
+    return;
+  }
+  const activeManagers = authUsers().filter(function (x) { return x.active !== false && x.role === 'manager'; });
+  if (u.role === 'manager' && activeManagers.length <= 1) return authRefuse('مينفعش توقف آخر مدير نشط — لازم يفضل مدير نشط واحد على الأقل');
+  u.active = false; u.deactivatedAt = today() + ' ' + nowHM();
+  authLog('deactivate', { name: u.name, note: 'السجل محفوظ — الحساب اتوقف مش اتحذف' });
+  save(); authSheet();
+  toast('اتوقف ' + u.name + ' · السجل محفوظ');
 }
 
 /* ============ 7) أولويات اليوم ============ */
@@ -2244,7 +2313,10 @@ const PRIO_ACTION = {
   carry: { code: 'CARRIED_OVER', short: 'ترحيل ليوم تاني', status: null },
   violation: { code: 'SAFETY_VIOLATION', short: 'مخالفة سلامة مسجلة', status: null },
   reading: { code: 'READING_RECORDED', short: 'قراءة فحص مسجلة', status: null },
-  reopen: { code: 'REOPENED', short: 'إعادة فتح', status: null }
+  reopen: { code: 'REOPENED', short: 'إعادة فتح', status: null },
+  request: { code: 'REQUESTED', short: 'طلب استثناء', status: null },
+  flag: { code: 'FLAG_ADDED', short: 'علامة تأثر على الخدمة', status: null },
+  flagoff: { code: 'FLAG_REMOVED', short: 'شيل علامة التأثر', status: null }
 };
 const PRIO_LATE_DEFAULT = 60;
 function prioLateThreshold(){
@@ -2256,6 +2328,56 @@ function prioIso(d, t){
   const hm = (t && String(t).length >= 5) ? String(t).slice(0, 5) : '00:00';
   return day + 'T' + hm + ':00';
 }
+/* ===== الورديات: افتتاح ووسط وإغلاق، واللي يعدّي نص الليل على يوم بدايته ===== */
+const PRIO_SHIFT_DEFAULT = { open: '08:00', mid: '14:00', close: '22:00' };
+const PRIO_SHIFT_NAME = { open: 'افتتاح', mid: 'وسط', close: 'إغلاق' };
+function prioShiftCfg(){
+  prioDays();
+  if (!DB.priorities.settings || typeof DB.priorities.settings !== 'object') DB.priorities.settings = {};
+  const st = DB.priorities.settings.shifts || {};
+  const ok = function (v) { return /^\d{2}:\d{2}$/.test(String(v || '')); };
+  const out = { open: PRIO_SHIFT_DEFAULT.open, mid: PRIO_SHIFT_DEFAULT.mid, close: PRIO_SHIFT_DEFAULT.close };
+  ['open', 'mid', 'close'].forEach(function (k) { if (ok(st[k])) out[k] = st[k]; });
+  return out;
+}
+function prioShiftSet(cfg){
+  if (!authRequire('settings.edit', 'إعدادات الورديات للمدير بس')) return false;
+  prioDays();
+  DB.priorities.settings = DB.priorities.settings || {};
+  DB.priorities.settings.shifts = { open: cfg.open, mid: cfg.mid, close: cfg.close };
+  save();
+  return true;
+}
+function prioShiftAt(ms){
+  const cfg = prioShiftCfg();
+  const mins = function (hm) { const a = String(hm).split(':'); return Number(a[0]) * 60 + Number(a[1]); };
+  const o = mins(cfg.open), m = mins(cfg.mid), c = mins(cfg.close);
+  const d = new Date(ms);
+  const nowMin = d.getHours() * 60 + d.getMinutes();
+  const base = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const p = function (n) { return String(n).padStart(2, '0'); };
+  const dayOf = function (t) { const x = new Date(t); return x.getFullYear() + '-' + p(x.getMonth() + 1) + '-' + p(x.getDate()); };
+  let id, startMs, endMs;
+  if (nowMin >= c) { id = 'close'; startMs = base + c * 60000; endMs = base + 86400000 + o * 60000; }
+  else if (nowMin >= m) { id = 'mid'; startMs = base + m * 60000; endMs = base + c * 60000; }
+  else if (nowMin >= o) { id = 'open'; startMs = base + o * 60000; endMs = base + m * 60000; }
+  else { id = 'close'; startMs = base - 86400000 + c * 60000; endMs = base + o * 60000; }
+  return { id: id, name: PRIO_SHIFT_NAME[id], day: dayOf(startMs), startMs: startMs, endMs: endMs };
+}
+/* وردية المهمة = وردية لحظة إنشائها (لو مفيش وقت محفوظ نستخدم تاريخها ووقتها) */
+function prioTaskShift(it){
+  if (!it) return null;
+  const first = (Array.isArray(it.log) && it.log.length) ? it.log[0] : null;
+  const ts = first && first.ts ? Number(first.ts) : NaN;
+  if (!isNaN(ts) && ts > 0) return prioShiftAt(ts);
+  const d = String(it.createdAt || it.day || today()) + 'T' + String(it.at || '00:00') + ':00';
+  const ms = new Date(d).getTime();
+  return prioShiftAt(isNaN(ms) ? Date.now() : ms);
+}
+function prioSameShift(a, b){ return !!(a && b && a.id === b.id && a.day === b.day); }
+/* يوم التشغيل = يوم بداية الوردية الحالية: اللي يعدّي نص الليل يبقى على يوم بدايته */
+function prioOpDay(){ return prioShiftAt(Date.now()).day; }
+
 function prioScheduledTime(it){
   if (!it) return null;
   return prioIso(it.day || it.createdAt || today(), it.at || '00:00');
@@ -2336,19 +2458,23 @@ function prioLog(it, type, by, note, extra){
   const k = prioKind(it.kind);
   const x = extra || {};
   const chips = x.chips || { location: x.where || null, itemsSecured: x.safety ? 'تم' : null };
+  /* المنفّذ دايماً الحساب الداخل. الاسم اللي بيكتبه المستخدم مايحلش مكانه — بيتسجل في «بالنيابة عن». */
+  const actorName = x.system ? 'النظام' : (authName() || 'بدون حساب');
+  const typedName = String(by || '').trim();
+  const onBehalf = (!x.system && typedName && typedName !== actorName) ? typedName : null;
   const e = {
     ts: Date.now(), d: today(), t: nowHM(), recordedAt: prioIso(today(), nowHM()),
     action: a.code, labelShort: a.short, statusLabel: a.status,
-    actor: by || '', department: k ? k.name : '',
+    actor: actorName, onBehalf: onBehalf, department: k ? k.name : '',
     approvedBy: x.approvedBy || null,
     chips: { location: chips.location || null, itemsSecured: chips.itemsSecured || null },
     reasonTag: x.reason || null, due: it.at || '', note: note || '',
     refAt: (function () { const r = prioDelayRef(it, a.code); return r.at; })(),
     delayReferenceType: prioDelayRef(it, a.code).type,
     delayReferenceAt: prioDelayRef(it, a.code).at,
-    v: 2, type: type, by: by || ''
+    v: 3, type: type, by: actorName
   };
-  it.logVersion = 2;
+  it.logVersion = 3;
   it.log.push(e);
   return e;
 }
@@ -2379,6 +2505,7 @@ function prioEvents(it){
       labelShort: raw.labelShort || a.short,
       statusLabel: raw.statusLabel !== undefined ? raw.statusLabel : a.status,
       actor: raw.actor || raw.by || '',
+      onBehalf: raw.onBehalf || null,
       department: raw.department || (k ? k.name : ''),
       recordedAt: raw.recordedAt || prioIso(d, t),
       d: d, t: t,
@@ -2421,7 +2548,7 @@ function prioAuditRecord(it){
       return {
         schemaVersion: e.schemaVersion,
         action: e.action, labelShort: e.labelShort, statusLabel: e.statusLabel,
-        actor: e.actor || null, department: e.department || null,
+        actor: e.actor || null, onBehalf: e.onBehalf || null, department: e.department || null,
         recordedAt: e.recordedAt, approvedBy: e.approvedBy || null,
         chips: { location: e.chips.location || null, itemsSecured: e.chips.itemsSecured || null },
         reasonTag: e.reasonTag || null,
@@ -2483,7 +2610,8 @@ function prioLogLateOld(e){
 }
 function prioLogChips(it, e){
   const chips = [];
-  if (e.actor) chips.push('المسؤول: ' + e.actor);
+  if (e.actor) chips.push('المنفّذ: ' + e.actor);
+  if (e.onBehalf) chips.push('بالنيابة عن: ' + e.onBehalf);
   const k = prioKind(it.kind);
   if (k) chips.push('القسم: ' + k.cat);
   if (e.chips && e.chips.location) chips.push('المكان: ' + e.chips.location);
@@ -2494,7 +2622,7 @@ function prioLogChips(it, e){
   return chips;
 }
 function prioLogSentence(it, e){
-  const bits = ['في ' + prioDateLabel(e.d) + ' الساعة ' + (e.t || '') + '، سجّل ' + (e.actor || 'غير محدد') + ' «' + (e.labelShort || e.action) + '» للمهمة «' + (it.text || '') + '»'];
+  const bits = ['في ' + prioDateLabel(e.d) + ' الساعة ' + (e.t || '') + '، سجّل ' + (e.actor || 'غير محدد') + (e.onBehalf ? ' بالنيابة عن ' + e.onBehalf : '') + ' «' + (e.labelShort || e.action) + '» للمهمة «' + (it.text || '') + '»'];
   if (e.reasonTag) bits.push('السبب أو النتيجة: ' + e.reasonTag);
   const k = prioKind(it.kind);
   if (k) bits.push('القسم: ' + k.name);
@@ -2525,7 +2653,7 @@ function prioFollowOverdue(it){
 }
 function prioRaw(date){
   const days = prioDays();
-  const d = date || today();
+  const d = date || prioOpDay();
   if (!days[d]) days[d] = [];
   days[d].forEach(function (it) {
     if (!it.createdAt) it.createdAt = d;
@@ -2581,7 +2709,7 @@ function prioList(date){
 }
 function prioRoll(){
   const days = prioDays();
-  const t = today();
+  const t = prioOpDay();
   const past = Object.keys(days).filter(d => d < t).sort();
   let moved = 0;
   past.forEach(function (d) {
@@ -2598,7 +2726,7 @@ function prioRoll(){
         movedFrom: d, movedReason: reason
       });
       copy.log = (Array.isArray(it.log) ? it.log.slice() : []);
-      prioLog(copy, 'carry', it.owner || '', '', { reason: reason, follow: '' });
+      prioLog(copy, 'carry', '', '', { reason: reason, follow: '', system: true });
       days[t].push(copy);
       it.carried = true;
       moved++;
@@ -2606,7 +2734,7 @@ function prioRoll(){
   });
   return moved;
 }
-function prioToday(){ prioRoll(); return prioList(today()); }
+function prioToday(){ prioRoll(); return prioList(prioOpDay()); }
 function prioCounts(list){
   const out = {
     done: 0, deferred: 0, no: 0, open: 0, total: list.length,
@@ -2632,7 +2760,7 @@ function prioNewCount(list){ return list.filter(prioIsNew).length; }
 function prioCanAdd(list){ return prioNewCount(list) < PRIO_MAX; }
 function prioItem(id){
   prioRoll();
-  return prioRaw(today()).find(it => it.id === id) || null;
+  return prioRaw(prioOpDay()).find(it => it.id === id) || null;
 }
 function prioImpactText(it){
   const k = prioKind(it.kind);
@@ -2723,6 +2851,7 @@ function prioRow(it){
   if (ph) meta.push('<span class="badge">' + esc(ph.name) + '</span>');
   let badges = '';
   if (prioIsCritical(it)) badges += '<span class="prio-crit">حرجة</span>';
+  if (it.sensitive) badges += '<span class="badge2">بتأثر على الخدمة</span>';
   if (!closed && it.violation) badges += '<span class="prio-crit">مخالفة</span>';
   if (prioFollowOverdue(it)) badges += '<span class="prio-crit">متابعة متأخرة</span>';
   if (n >= 2) badges += '<span class="badge2">مرحّلة ' + n + ' مرات</span>';
@@ -2762,6 +2891,7 @@ function prioRow(it){
       </div>
       ${it.alertAt ? '<div class="prio-alerted">اتفتح تنبيه واتساب · <span class="num">' + esc(it.alertAt) + '</span></div>' : ''}`;
   } else {
+    if (it.pending) body += '<div class="prio-wait">طلب ' + (it.pending.type === 'deferred' ? 'تأجيل' : '«مش هينفع»') + ' معلق من ' + esc(it.pending.by || '') + (it.pending.reason ? ' · ' + esc(it.pending.reason) : '') + '</div>';
     body += `<div class="prio-actions">
         <button type="button" data-prio-done="${it.id}">تم</button>
         <button type="button" data-prio-defer="${it.id}">اتأجل</button>
@@ -2771,6 +2901,8 @@ function prioRow(it){
       <div class="prio-links">
         <button type="button" data-prio-log="${it.id}">سجل المهمة</button>
         <button type="button" data-prio-alert="${it.id}">تنبيه واتساب للمسؤول</button>
+        ${!it.sensitive && authCan('flag.add') ? `<button type="button" data-prio-flag="${it.id}">علّم: بتأثر على الخدمة</button>` : ''}
+        ${it.sensitive && authCan('flag.remove') ? `<button type="button" data-prio-flagoff="${it.id}">شيل العلامة</button>` : ''}
       </div>
       ${it.alertAt ? '<div class="prio-alerted">اتفتح تنبيه واتساب · <span class="num">' + esc(it.alertAt) + '</span></div>' : ''}`;
   }
@@ -2855,8 +2987,11 @@ function prioAlertText(it){
 function renderPriorities(){
   const list = prioToday();
   const c = prioCounts(list);
-  const d = new Date();
-  const label = d.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const opDay = prioOpDay();
+  const opShift = prioShiftAt(Date.now());
+  const d = new Date(String(opDay) + 'T12:00:00');
+  const label = d.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) +
+    (opDay !== today() ? ' · وردية ' + opShift.name : '');
   const pct = c.total ? Math.round(c.closed / c.total * 100) : 0;
   const filtered = PRIO_FILTER ? list.filter(it => it.phase === PRIO_FILTER) : list;
   const canAdd = prioCanAdd(list);
@@ -2868,7 +3003,24 @@ function renderPriorities(){
         <button type="button" class="btn" id="auth-open" style="padding:6px 12px;font-size:13px">${me ? 'تغيير الحساب' : 'اختار حسابك'}</button>
       </div>
     </div>`;
-  let html = authBar + `<div class="card">
+  const firstRun = !authUsers().length;
+  const firstCard = firstRun ? `<div class="card" id="first-run">
+      <h3 style="margin:0 0 4px;font-size:15px">أول تشغيل على الجهاز</h3>
+      <div class="sub" style="font-size:12.5px;line-height:1.6">مفيش حسابات على الجهاز. ابدأ بإنشاء حساب المدير — الإنشاء بيتسجل في سجل الجهاز.</div>
+      <div class="field"><label>اسم المدير</label><input class="in" id="first-name" placeholder="اكتب اسم المدير"></div>
+      <div class="field"><label>PIN (٤ أرقام على الأقل)</label><input class="in num" id="first-pin" inputmode="numeric" placeholder="PIN"></div>
+      <div class="btn-row"><button class="btn primary" id="first-create">إنشاء حساب المدير</button>
+        <button class="btn" id="first-restore">استرجاع نسخة احتياطية</button></div>
+    </div>` : '';
+  const devLog = (function () {
+    const r = (DB.restoreLog || [])[0], st = (DB.setupLog || [])[0];
+    if (!r && !st) return '';
+    const bits = [];
+    if (st) bits.push('آخر إعداد: ' + esc(st.name || '') + ' · ' + esc(st.at || ''));
+    if (r) bits.push('آخر استرجاع: ' + esc(r.by || '') + ' · ' + esc(r.at || '') + (r.backup ? ' · نسخة قبله: ' + esc(r.backup) : ''));
+    return `<div class="card" style="padding:8px 14px"><div class="sub" style="font-size:11.5px;line-height:1.7">${bits.join('<br>')}</div></div>`;
+  })();
+  let html = firstCard + authBar + devLog + `<div class="card">
       <div class="h">
         <div><h2>أولويات اليوم</h2><div class="sub">${esc(label)}</div></div>
         <div style="text-align:center">
@@ -2893,6 +3045,18 @@ function renderPriorities(){
         <input class="in num" id="prio-late-input" type="number" min="5" max="720" step="5" value="${prioLateThreshold()}" style="width:72px;padding:5px 8px;text-align:center">
         <span>دقيقة من ميعاد المهمة</span></div>
     </div>`;
+
+  if (authCan('settings.edit')) {
+    const sc = prioShiftCfg();
+    const nowShift = prioShiftAt(Date.now());
+    html += `<div class="card"><div class="eyebrow">مواعيد الورديات</div>
+      <div class="prio-set"><label>افتتاح</label><input class="in num" id="shift-open" type="time" value="${esc(sc.open)}" style="width:112px"></div>
+      <div class="prio-set"><label>وسط</label><input class="in num" id="shift-mid" type="time" value="${esc(sc.mid)}" style="width:112px"></div>
+      <div class="prio-set"><label>إغلاق</label><input class="in num" id="shift-close" type="time" value="${esc(sc.close)}" style="width:112px"></div>
+      <div class="sub muted" style="font-size:11.5px;line-height:1.7">الوردية اللي تعدّي نص الليل بتتحسب على يوم بدايتها. الوردية الحالية: <b>${esc(nowShift.name)}</b> · بدأت ${esc(prioDateLabel(nowShift.day))}</div>
+      <div class="btn-row one" style="margin-top:8px"><button class="btn" id="shift-save">حفظ مواعيد الورديات</button></div>
+    </div>`;
+  }
 
   if (c.critical || c.gov || c.violation || c.overdue) {
     html += `<div class="prio-alert">
@@ -2934,7 +3098,7 @@ function renderPriorities(){
         ملخص واتساب</button></div></div>`;
   }
 
-  const past = Object.keys(prioDays()).filter(k => k < today() && (prioDays()[k] || []).length).sort().reverse();
+  const past = Object.keys(prioDays()).filter(k => k < prioOpDay() && (prioDays()[k] || []).length).sort().reverse();
   if (past.length) {
     html += `<div class="card tight"><div class="eyebrow">أيام فاتت</div>
       ${past.slice(0, 5).map(function (k) {
@@ -2972,6 +3136,7 @@ function openPrioForm(){
         <option value="">بدون</option>
         ${PRIO_PHASES.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}
       </select></div>
+    ${authCan('flag.add') ? `<div class="field"><label class="prio-check"><input type="checkbox" id="p-sensitive"><span>المهمة دي بتأثر على الخدمة أو خطة الوردية (اعتماد «مش هينفع» يبقى للمدير)</span></label></div>` : ''}
     <div class="preview" id="p-impact"></div>
     <div class="btn-row one"><button class="btn primary" id="p-save">أضف الأولوية</button></div>`);
   setTimeout(function () {
@@ -2995,6 +3160,7 @@ function prioSave(){
   const at = ($('#p-at') && $('#p-at').value || '').trim();
   const kind = ($('#p-kind') && $('#p-kind').value || 'guest');
   const phase = ($('#p-phase') && $('#p-phase').value || '');
+  const sensitive = !!($('#p-sensitive') && $('#p-sensitive').checked);
   if (!text) { toast('اكتب نص الأولوية'); return; }
   if (!owner) { toast('اكتب اسم المسؤول'); return; }
   const list = prioToday();
@@ -3002,11 +3168,12 @@ function prioSave(){
   const item = {
     id: uid(), text: text, owner: owner, owner0: owner, at: at, kind: kind, phase: phase,
     status: '', reason: '', closedAt: '', decision: '', approval: '', approvalBy: '',
-    createdAt: today(), carryLog: [], movedFrom: '', movedReason: '',
-    permission: null, gov: null, violation: null, carried: false, done: null, alertAt: '', log: []
+    createdAt: prioOpDay(), carryLog: [], movedFrom: '', movedReason: '',
+    permission: null, gov: null, violation: null, carried: false, done: null, alertAt: '', log: [],
+    team: authTeam(), sensitive: sensitive, pending: null
   };
-  prioLog(item, 'created', owner, '', {});
-  prioRaw(today()).push(item);
+  prioLog(item, 'created', '', '', {});
+  prioRaw(prioOpDay()).push(item);
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اتضافت الأولوية');
 }
@@ -3030,6 +3197,20 @@ function prioSetDone(id){
   it.violation = null;
   prioLog(it, 'done', it.owner || '', 'اتقفلت: تم');
   save(); renderPriorities(); toast('اتقفلت: تم');
+}
+/* علامة «بتأثر على الخدمة أو خطة الوردية»: تتحط من المشرف وطالع، وتتشال بقرار المدير بس */
+function prioFlagSet(id, on){
+  if (!authNeed()) return;
+  const it = prioItem(id);
+  if (!it) return;
+  if (it.pending && authRole() !== 'manager') return authRefuse('فيه طلب معلق على المهمة — العلامة ما تتغيّرش غير بقرار المدير');
+  if (on) { if (!authRequire('flag.add', 'العلامة دي بيحطها المشرف أو المدير')) return; }
+  else { if (!authRequire('flag.remove', 'شيل العلامة للمدير بس')) return; }
+  if (!!it.sensitive === !!on) { toast(on ? 'العلامة موجودة بالفعل' : 'مفيش علامة أصلاً'); return; }
+  it.sensitive = !!on;
+  prioLog(it, on ? 'flag' : 'flagoff', '', on ? 'المهمة بتأثر على الخدمة أو خطة الوردية' : 'اتشالت علامة التأثر على الخدمة', {});
+  save(); renderPriorities();
+  toast(on ? 'اتحطت علامة تأثر على الخدمة · اتسجلت' : 'اتشالت العلامة · اتسجلت في السجل');
 }
 function prioDoneSheet(id){
   const it = prioItem(id);
@@ -3135,6 +3316,7 @@ function prioReasonSheet(id, status){
   const k = prioKind(it.kind);
   const list = status === 'deferred' ? (k ? k.defer : []) : (k ? k.refuse : []);
   const critical = prioIsCritical(it);
+  const reqPath = (authRole() === 'worker' || authRole() === 'lead' || String(it.owner || '') === authName());
   PRIO_SHEET = { id: id, mode: status, reason: '' };
   openSheet(`
     <div class="sheet-head"><button id="sheet-back">→ رجوع</button><div style="flex:1"></div></div>
@@ -3147,9 +3329,10 @@ function prioReasonSheet(id, status){
       </div>
     </div>
     <div class="field"><label>السبب (إجباري)</label>
-      <textarea class="in" id="p-reason" rows="2" placeholder="اختار من فوق أو اكتب السبب"></textarea></div>
-    <div class="field"><label>${critical && status === 'no' ? 'اعتماد المسؤول المختص (إجباري للمهام الحرجة)' : 'مين اعتمد القرار (إجباري)'}</label>
-      <input class="in" id="p-approval" list="prio-names" value="" placeholder="اكتب اسم اللي اعتمد القرار"></div>
+      <textarea class="in" id="p-reason" rows="2" placeholder="اختار من فوق أو اكتب السبب">${esc((it.pending && it.pending.reason) || '')}</textarea></div>
+    ${reqPath ? `<div class="field"><label>الطلب بيتسجل باسمك</label>
+      <div class="hint">${esc(authName())} · المهمة هتفضل مفتوحة لحد ما الاعتماد يوصل من المسؤول</div></div>` : `<div class="field"><label>${critical && status === 'no' ? 'اعتماد المسؤول المختص (إجباري للمهام الحرجة)' : 'مين اعتمد القرار (إجباري)'}</label>
+      <input class="in" id="p-approval" list="prio-names" value="" placeholder="اكتب اسم اللي اعتمد القرار"></div>`}
     ${(k && k.id === 'cash' && status === 'deferred') ? `<div class="field"><label>موعد متابعة العهدة (إجباري: تاريخ أو وردية)</label>
       <input class="in" id="p-follow-date" type="date" min="${today()}">
       <select class="in" id="p-follow-shift" style="margin-top:8px">
@@ -3179,24 +3362,50 @@ function prioReasonSheet(id, status){
 }
 function prioReasonSave(){
   if (!PRIO_SHEET) return;
-  const role = authRole();
-  const isReq = (role === 'worker' || role === 'lead');
-  if (isReq && !authRequire(PRIO_SHEET.mode === 'deferred' ? 'defer.request' : 'refuse.request')) return;
-  if (!isReq && !authRequire(PRIO_SHEET.mode === 'deferred' ? 'defer.approve' : 'refuse.approve.ordinary', 'الاعتماد ده مش من صلاحيات دورك')) return;
-  if (!prioOnce('save:' + PRIO_SHEET.mode + ':' + PRIO_SHEET.id)) return;
+  if (!authNeed()) return;
+  const mode = PRIO_SHEET.mode;
+  const isReqRole = (authRole() === 'worker' || authRole() === 'lead');
+  if (!prioOnce('save:' + mode + ':' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
-  /* مفيش اعتماد ذاتي: اللي طالب الاستثناء أو اللي صعّده مايعتمدهوش بنفسه */
-  if (!isReq && !authNotSelf(it.owner, 'مينفعش تعتمد طلب على مهمتك انت — الاعتماد لازم يكون من حد تاني')) return;
-  if (!isReq && !authNotSelf((it.gov && it.gov.by) || '', 'مينفعش تعتمد طلب انت اللي صعّدته')) return;
+  /* صاحب المهمة نفسه = طلب معلق، مش اعتماد — مفيش اعتماد ذاتي في أي دور */
+  const selfTask = (String(it.owner || '') === authName());
+  const reqPath = isReqRole || selfTask;
+  if (reqPath) {
+    /* العامل وقائد الفريق بيطلبوا بصلاحية الطلب؛ وأي دور بيقدر يطلب على مهمته هو (مفيش اعتماد ذاتي) */
+    if (!selfTask && !authRequire(mode === 'deferred' ? 'defer.request' : 'refuse.request', 'طلب الاستثناء مش من صلاحيات دورك')) return;
+  } else {
+    const ownerRole = authRoleOf(it.owner);
+    if (ownerRole === 'manager') {
+      if (!authRequire('approve.manager.request', 'طلب المدير بيعتمده مدير الفرع')) return;
+    } else if (ownerRole === 'supervisor') {
+      if (!authRequire('approve.final', 'طلب المشرف بيعتمده المدير')) return;
+    } else if (mode === 'no' && it.sensitive) {
+      if (!authRequire('refuse.approve.sensitive', 'المهمة معلّمة إنها بتأثر على الخدمة — اعتماد المدير مش المشرف')) return;
+    } else {
+      if (!authRequire(mode === 'deferred' ? 'defer.approve' : 'refuse.approve.ordinary', 'الاعتماد ده مش من صلاحيات دورك')) return;
+    }
+    /* مفيش اعتماد ذاتي: لا لصاحب المهمة، ولا للي صعّد، ولا للي قدّم الطلب */
+    if (!authNotSelf(it.owner, 'مينفعش تعتمد طلب على مهمتك انت — الاعتماد لازم يكون من حد تاني')) return;
+    if (!authNotSelf((it.gov && it.gov.by) || '', 'مينفعش تعتمد طلب انت اللي صعّدته')) return;
+    if (!authNotSelf((it.pending && it.pending.by) || '', 'مينفعش تعتمد طلب انت اللي قدّمته')) return;
+  }
   if (it.status || prioClosureState(it) === 'closed') { PRIO_SHEET = null; closeSheet(); toast('المهمة مقفولة. لازم «إعادة فتح» بسبب قبل أي إغلاق جديد'); return; }
   const box = $('#p-reason');
   const reason = box ? box.value.trim() : '';
   if (!reason) { toast('السبب إجباري'); return; }
+  if (reqPath) {
+    if (it.pending) { toast('فيه طلب مسجل بالفعل على المهمة — الاعتماد لازم يكون من حد تاني'); return; }
+    it.pending = { type: mode, reason: reason, by: authName(), at: today() + ' ' + nowHM() };
+    prioLog(it, 'request', '', (mode === 'deferred' ? 'طلب تأجيل: ' : 'طلب «مش هينفع»: ') + reason, { reason: reason });
+    save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
+    toast('الطلب اتسجل ومستني الاعتماد — المهمة فضلت مفتوحة');
+    return;
+  }
   const ap = $('#p-approval');
   const name = ap ? ap.value.trim() : '';
   if (!name) {
-    toast(PRIO_SHEET.mode === 'no' && prioIsCritical(it) ? 'اعتماد المسؤول إجباري للمهمة الحرجة' : 'اسم اللي اعتمد إجباري');
+    toast(mode === 'no' && prioIsCritical(it) ? 'اعتماد المسؤول إجباري للمهمة الحرجة' : 'اسم اللي اعتمد إجباري');
     return;
   }
   const kk = prioKind(it.kind);
@@ -3216,6 +3425,7 @@ function prioReasonSave(){
     it.approval = name;
   }
   it.approvalBy = name;
+  it.pending = null;
   it.status = PRIO_SHEET.mode;
   it.reason = reason;
   it.decision = PRIO_SHEET.mode === 'deferred' ? 'اتأجل' : 'مش هينفع';
@@ -3256,11 +3466,13 @@ function prioGovSheet(id){
 }
 function prioGovSave(){
   if (!PRIO_SHEET || PRIO_SHEET.mode !== 'gov') return;
+  if (!authNeed()) return; /* مفيش إجراء مجهول */
   if (!prioOnce('save:gov:' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
   const stage = PRIO_SHEET.pick || '';
   if (!stage || !PRIO_GOV[stage]) { toast('اختار حالة المهمة الأول'); return; }
+  if (stage === 'escalated' && !authCan('escalate.' + authRole())) return authRefuse('التصعيد لقائد الفريق والمشرف والمدير ومدير الفرع');
   const def = PRIO_GOV[stage];
   const rb = $('#p-gov-reason');
   const reason = rb ? rb.value.trim() : '';
@@ -3273,12 +3485,19 @@ function prioGovSave(){
   const newOwner = nb ? nb.value.trim() : '';
   it.gov = { stage: stage, reason: reason, by: by, to: to, at: nowHM() };
   if (stage === 'perm') it.permission = { reason: reason, at: nowHM(), from: it.owner || '', to: to || '' };
-  prioLog(it, stage, by || it.owner || '', to ? ('المسؤول عن القرار: ' + to) : '', { reason: reason });
+  prioLog(it, stage, by || '', to ? ('المسؤول عن القرار: ' + to) : '', { reason: reason });
   if (newOwner) {
+    /* التوزيع: المدير على الكل، والمشرف على مهام ورديته، وقائد الفريق على مهام فريقه */
+    if (!authCan('task.assign')) return authRefuse('توزيع المهام لقائد الفريق والمشرف والمدير');
+    if (authRole() === 'supervisor' && !prioSameShift(prioTaskShift(it), prioShiftAt(Date.now()))) return authRefuse('المشرف بيوزّع مهام ورديته بس');
+    if (authRole() === 'lead') {
+      const tt = String(it.team || '');
+      if (!tt || tt !== authTeam()) return authRefuse('قائد الفريق بيوزّع مهام فريقه بس');
+    }
     const from = it.owner || '';
     it.owner = newOwner;
     it.gov.to = it.gov.to || newOwner;
-    prioLog(it, 'reassign', by || from, 'من ' + (from || '—') + ' لـ ' + newOwner);
+    prioLog(it, 'reassign', by || '', 'من ' + (from || '—') + ' لـ ' + newOwner);
   }
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اتحفظت الحالة: ' + def.name);
@@ -3306,13 +3525,18 @@ function prioDecisionSheet(id){
 }
 function prioDecisionSave(){
   if (!PRIO_SHEET || PRIO_SHEET.mode !== 'decision') return;
-  if (!authRequire('approve.final', 'قرار الإدارة النهائي للمدير بس')) return;
+  if (!authNeed()) return;
   if (!prioOnce('save:decision:' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
-  /* مفيش اعتماد ذاتي: صاحب الطلب أو اللي صعّده مايعتمدش قراره بنفسه */
+  /* قرار على مهمة المدير = مدير الفرع؛ وغيره = المدير */
+  if (authRoleOf(it.owner) === 'manager') {
+    if (!authRequire('approve.manager.request', 'طلب المدير بيعتمده مدير الفرع')) return;
+  } else if (!authRequire('approve.final', 'قرار الإدارة النهائي للمدير بس')) return;
+  /* مفيش اعتماد ذاتي: صاحب المهمة أو اللي صعّد أو اللي قدّم الطلب مايعتمدش قراره بنفسه */
   if (!authNotSelf(it.owner, 'مينفعش تعتمد قرار على مهمتك انت — الاعتماد لازم يكون من حد تاني')) return;
   if (!authNotSelf((it.gov && it.gov.by) || '', 'مينفعش تعتمد قرار انت اللي صعّدته')) return;
+  if (!authNotSelf((it.pending && it.pending.by) || '', 'مينفعش تعتمد قرار انت اللي قدّمته')) return;
   if (it.status || prioClosureState(it) === 'closed') { PRIO_SHEET = null; closeSheet(); toast('المهمة مقفولة. لازم «إعادة فتح» بسبب قبل أي إغلاق جديد'); return; }
   const pick = PRIO_SHEET.pick || '';
   if (!pick) { toast('اختار القرار الأول'); return; }
@@ -3332,6 +3556,7 @@ function prioDecisionSave(){
   it.decision = PRIO_STATUS[pick].name;
   it.reason = note;
   it.approvalBy = by;
+  it.pending = null;
   if (pick === 'no' && prioIsCritical(it)) it.approval = by;
   it.closedAt = nowHM();
   if (pick === 'done') it.done = { at: today() + ' ' + it.closedAt, result: note, measures: {}, limits: {}, checks: [] };
@@ -3357,10 +3582,14 @@ function prioReopenSheet(id){
 }
 function prioReopenSave(){
   if (!PRIO_SHEET || PRIO_SHEET.mode !== 'reopen') return;
-  if (!authCan('reopen.anytime') && !authCan('reopen.sameShift')) return authRefuse('إعادة الفتح للمشرف والمدير بس');
   if (!prioOnce('save:reopen:' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
+  /* المدير في أي وقت، والمشرف جوه ورديته بس (والوردية اللي تعدّي نص الليل على يوم بدايتها) */
+  if (authCan('reopen.anytime')) { /* المدير */ }
+  else if (authCan('reopen.sameShift')) {
+    if (!prioSameShift(prioTaskShift(it), prioShiftAt(Date.now()))) return authRefuse('إعادة الفتح للمشرف جوه ورديته بس — المهمة دي اتعملت في وردية تانية');
+  } else return authRefuse('إعادة الفتح للمشرف والمدير بس');
   const bb = $('#p-reopen-by');
   const by = bb ? bb.value.trim() : '';
   const rb = $('#p-reopen-reason');
@@ -3375,7 +3604,7 @@ function prioReopenSave(){
   it.reopenCount = (Number(it.reopenCount) || 0) + 1;
   prioLog(it, 'reopen', by, 'من حالة «' + prev + '»', { reason: reason });
   it.status = ''; it.decision = ''; it.reason = ''; it.closedAt = '';
-  it.approval = ''; it.approvalBy = ''; it.done = null; it.alertAt = ''; it.violation = null;
+  it.approval = ''; it.approvalBy = ''; it.done = null; it.alertAt = ''; it.violation = null; it.pending = null;
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اترجعت مفتوحة · إعادة الفتح اتسجلت باسم ' + by);
 }
@@ -3383,13 +3612,14 @@ function authSheet(){
   const me = authMe();
   const users = authUsers();
   const canManage = authCan('users.manage');
+  const canUnlock = authCan('users.unlock');
   openSheet(`
     <div class="sheet-head"><button id="sheet-back">→ رجوع</button><div style="flex:1"></div></div>
     <h3>الحسابات على الجهاز</h3>
     <div class="sheet-sub">حسابات محلية على نفس التليفون (اسم ودور وPIN). مش تحقق هوية عن بعد ومفيش سيرفر.</div>
     <div class="field"><label>اختار حسابك</label>
       <div class="chips wrap">
-        ${users.length ? users.map(function (u) { return `<button type="button" data-auth-pick="${u.id}" class="${me && me.id === u.id ? 'on' : ''}">${esc(u.name)} · ${esc(authRoleName(u.role))}</button>`; }).join('') : '<span class="hint">مفيش حسابات. أضف حساب أول.</span>'}
+        ${users.length ? users.map(function (u) { return `<button type="button" data-auth-pick="${u.id}" class="${me && me.id === u.id ? 'on' : ''}">${esc(u.name)} · ${esc(authRoleName(u.role))}${u.active === false ? ' · موقوف' : (u.locked ? ' · مقفول' : '')}</button>`; }).join('') : '<span class="hint">مفيش حسابات. أضف حساب أول.</span>'}
       </div>
       <div class="hint">الدخول بيتطلب الـPIN.</div>
       <input class="in num" id="auth-pin" inputmode="numeric" placeholder="PIN" style="margin-top:8px">
@@ -3400,16 +3630,35 @@ function authSheet(){
       <select class="in" id="auth-new-role" style="margin-top:8px">
         ${Object.keys(AUTH_ROLES).map(function (r) { return `<option value="${r}">${esc(AUTH_ROLES[r].name)}</option>`; }).join('')}
       </select>
-      <input class="in num" id="auth-new-pin" inputmode="numeric" placeholder="PIN (4 أرقام على الأقل)" style="margin-top:8px">
+      <input class="in" id="auth-new-team" placeholder="الفريق (اختياري) مثال: صالة / مطبخ" style="margin-top:8px">
+      <input class="in num" id="auth-new-pin" inputmode="numeric" placeholder="PIN (٤ أرقام)" style="margin-top:8px">
       <div class="btn-row one" style="margin-top:8px"><button class="btn" id="auth-add">إضافة الحساب</button></div></div>` : ''}
-    <div class="btn-row one" style="margin-top:10px"><button class="btn" id="auth-out">خروج من الحساب</button></div>`);
+    <div class="btn-row one" style="margin-top:10px"><button class="btn" id="auth-out">خروج من الحساب</button></div>
+    <div class="field"><label>حسابات الجهاز</label>
+      <div class="prio-log">${users.length ? users.map(function (u) {
+        const acts = [];
+        if (u.locked && canUnlock) acts.push('<button type="button" class="btn" data-auth-unlock="' + u.id + '">فتح الحساب</button>');
+        if (canManage) acts.push('<button type="button" class="btn" data-auth-toggle="' + u.id + '">' + (u.active === false ? 'إرجاع الحساب' : 'إيقاف الحساب') + '</button>');
+        return '<div class="prio-logrow"><div class="prio-logtop"><b>' + esc(u.name) + '</b><span>' + esc(authRoleName(u.role)) +
+          (u.team ? ' · فريق ' + esc(u.team) : '') +
+          (u.active === false ? ' · موقوف' : '') + (u.locked ? ' · مقفول بعد محاولات غلط' : '') + '</span></div>' +
+          (acts.length ? '<div class="btn-row">' + acts.join('') + '</div>' : '') + '</div>';
+      }).join('') : '<div class="empty">مفيش حسابات.</div>'}</div>
+    </div>
+    <div class="field"><label>سجل الحسابات على الجهاز</label>
+      <div class="sub" style="font-size:11.5px;line-height:1.8">${(DB.authLog || []).slice(0, 6).map(function (l) {
+        return esc(l.at + ' · ' + (AUTH_LOG_NAME[l.action] || l.action) + (l.name ? ': ' + l.name : '') + ' · بواسطة ' + (l.by || '—') + (l.note ? ' · ' + l.note : ''));
+      }).join('<br>') || 'مفيش حركات.'}</div>
+    </div>`);
 }
+const AUTH_LOG_NAME = { lock: 'قفل حساب', unlock: 'فتح حساب', deactivate: 'إيقاف حساب', reactivate: 'إرجاع حساب', first_manager: 'إنشاء أول حساب مدير' };
 function authDoLogin(){
   const s = authStore();
   const pick = PRIO_SHEET && PRIO_SHEET.authPick ? PRIO_SHEET.authPick : '';
   if (!pick) { toast('اختار حسابك الأول'); return; }
   const pin = $('#auth-pin') ? $('#auth-pin').value : '';
-  if (!authCheckPin(pick, pin)) { toast('PIN غلط'); return; }
+  const err = authCheckPin(pick, pin);
+  if (err) { toast(err); return; }
   authStore().current = pick;
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('دخلت باسم ' + authName());
@@ -3419,7 +3668,8 @@ function authDoAdd(){
   const nm = $('#auth-new-name') ? $('#auth-new-name').value : '';
   const role = $('#auth-new-role') ? $('#auth-new-role').value : '';
   const pin = $('#auth-new-pin') ? $('#auth-new-pin').value : '';
-  const err = authAddUser(nm, role, pin);
+  const team = $('#auth-new-team') ? $('#auth-new-team').value : '';
+  const err = authAddUser(nm, role, pin, team);
   if (err) { toast(err); return; }
   PRIO_SHEET = null; closeSheet(); authSheet();
   toast('اتضاف الحساب');
@@ -3478,6 +3728,7 @@ function prioAlertSheet(id){
 }
 function prioAlertOpen(){
   if (!PRIO_SHEET || PRIO_SHEET.mode !== 'alert') return;
+  if (!authNeed()) return; /* مفيش إجراء مجهول */
   if (!prioOnce('alert:' + PRIO_SHEET.id)) return;
   const it = prioItem(PRIO_SHEET.id);
   if (!it) return;
@@ -3502,17 +3753,125 @@ function prioBackup(){
       if ((it.log || []).length) records.push(prioAuditRecord(it));
     });
   });
-  downloadFile('shams-baron-priorities-' + today() + '.json', JSON.stringify({ app: 'shams-baron', kind: 'priorities', generatedAt: today() + ' ' + nowHM(), lateRecordingThresholdMinutes: prioLateThreshold(), audit: audit, auditRecords: records, priorities: { days: prioDays(), phones: prioPhones() } }, null, 2), 'application/json');
+  downloadFile('shams-baron-priorities-' + today() + '.json', JSON.stringify({ app: 'shams-baron', kind: 'priorities', generatedAt: today() + ' ' + nowHM(), lateRecordingThresholdMinutes: prioLateThreshold(), audit: audit, auditRecords: records, setupLog: DB.setupLog || [], restoreLog: DB.restoreLog || [], auth: { users: authUsers() }, priorities: { days: prioDays(), phones: prioPhones() } }, null, 2), 'application/json');
   toast('اتحفظت النسخة');
 }
-function prioRestoreFile(text){
-  let data;
-  try { data = JSON.parse(text); } catch (e) { toast('الملف مش صالح'); return; }
-  const src = data && data.priorities ? data.priorities : (data && data.days ? data : null);
-  if (!src || !src.days) { toast('الملف مش نسخة أولويات'); return; }
-  DB.priorities = { days: src.days, phones: (src.phones && typeof src.phones === 'object') ? src.phones : {} };
+/* سجل الجهاز بيتحفظ بره الأولويات، فملف الاسترجاع مايمسحش سجل اللي حصل */
+function prioDeviceLog(list, entry){
+  if (!Array.isArray(DB[list])) DB[list] = [];
+  DB[list].unshift(entry);
+  if (DB[list].length > 50) DB[list] = DB[list].slice(0, 50);
+  return entry;
+}
+function prioSetupLog(action, info){
+  return prioDeviceLog('setupLog', {
+    at: today() + ' ' + nowHM(), action: action,
+    name: (info && info.name) || '', by: 'النظام'
+  });
+}
+function prioRestoreLog(info){
+  return prioDeviceLog('restoreLog', {
+    at: today() + ' ' + nowHM(), by: authName() || 'بدون حساب (أول تشغيل)',
+    file: (info && info.file) || '', daysBefore: (info && info.daysBefore) || 0,
+    daysAfter: (info && info.daysAfter) || 0, backup: (info && info.backup) || ''
+  });
+}
+function prioFirstManager(){
+  if (authUsers().length) { toast('فيه حسابات على الجهاز بالفعل'); return; }
+  const nm = $('#first-name') ? $('#first-name').value.trim() : '';
+  const pin = $('#first-pin') ? $('#first-pin').value.trim() : '';
+  const err = authAddUser(nm, 'manager', pin, '');
+  if (err) { toast(err); return; }
+  const u = authUsers().find(function (x) { return x.name === nm; });
+  authStore().current = u ? u.id : '';
+  prioSetupLog('first_manager', { name: nm });
   save(); renderPriorities();
-  toast('اتسترجعت الأولويات');
+  toast('اتعمل حساب المدير: ' + nm + ' · واتسجل في سجل الجهاز');
+}
+/* فحص الملف قبل أي لمس للبيانات: ملف تالف أو بشكل غلط يترفض ومايمسحش حاجة موجودة */
+function prioRestoreParse(text){
+  let data;
+  try { data = JSON.parse(String(text || '')); } catch (e) { return { err: 'الملف مش JSON صالح' }; }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return { err: 'الملف مش نسخة أولويات' };
+  const src = (data.priorities && typeof data.priorities === 'object' && !Array.isArray(data.priorities)) ? data.priorities : data;
+  if (!src.days || typeof src.days !== 'object' || Array.isArray(src.days)) return { err: 'الملف مش نسخة أولويات' };
+  const days = {};
+  const keys = Object.keys(src.days);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) return { err: 'فيه تاريخ مش صالح في الملف: ' + k };
+    const arr = src.days[k];
+    if (!Array.isArray(arr)) return { err: 'يوم ' + k + ' مش قائمة مهام' };
+    days[k] = arr.filter(function (it) {
+      return it && typeof it === 'object' && !Array.isArray(it) && String(it.id || '').trim() && typeof it.text === 'string';
+    }).map(function (it) {
+      const cp = Object.assign({}, it);
+      if (!Array.isArray(cp.log)) cp.log = [];
+      cp.day = k;
+      return cp;
+    });
+  }
+  const phones = (src.phones && typeof src.phones === 'object' && !Array.isArray(src.phones)) ? src.phones : {};
+  const authSrc = (data.auth && Array.isArray(data.auth.users)) ? data.auth.users : null;
+  return { days: days, phones: phones, users: authSrc, label: (data.generatedAt ? ('نسخة ' + data.generatedAt) : 'ملف استرجاع') };
+}
+/* الحسابات من الملف بتترجع على جهاز جديد مفيهوش أي حساب بس — غير كده الحسابات والأدوار والـPIN وحالة القفل مابتتلمسش */
+function prioRestoreAccounts(users){
+  if (authUsers().length) return { skipped: 'الحسابات موجودة على الجهاز — الاسترجاع مالمسهاش' };
+  if (!Array.isArray(users) || !users.length) return { skipped: 'الملف مفيهوش حسابات' };
+  const clean = [];
+  for (let i = 0; i < users.length; i++) {
+    const u = users[i];
+    if (!u || typeof u !== 'object') return { err: 'فيه حساب مش صالح في الملف' };
+    const nm = String(u.name || '').trim();
+    const role = String(u.role || '');
+    if (!nm || !AUTH_ROLES[role]) return { err: 'حساب بدور مش معروف: ' + nm };
+    let okPin = false;
+    try { okPin = /^\d{4}$/.test(atob(String(u.pin || ''))); } catch (e) { okPin = false; }
+    if (!okPin) return { err: 'PIN مش صالح في حساب: ' + nm };
+    clean.push({ id: uid(), name: nm, role: role, team: String(u.team || '').trim(), pin: String(u.pin || ''),
+      active: u.active !== false, pinFails: Number(u.pinFails) || 0, locked: !!u.locked });
+  }
+  if (!clean.some(function (u) { return u.role === 'manager' && u.active !== false; })) return { err: 'الملف مفيهوش مدير نشط' };
+  const names = {};
+  for (let i = 0; i < clean.length; i++) { if (names[clean[i].name]) return { err: 'فيه أسماء مكررة في الملف: ' + clean[i].name }; names[clean[i].name] = 1; }
+  authStore().users = clean;
+  authStore().current = '';
+  authLog('restore_accounts', { name: clean.length + ' حساب', by: 'النظام', note: 'جهاز جديد بدون حسابات' });
+  return { imported: clean.length };
+}
+function prioRestoreFile(text){
+  /* الحارس جوه الدالة نفسها، مش على input الملف بس. والاسترجاع للمدير — إلا على جهاز لسه مفيش عليه حساب */
+  if (authUsers().length && !authRequire('settings.edit', 'الاسترجاع للمدير بس')) return;
+  const parsed = prioRestoreParse(text);
+  if (parsed.err) { toast(parsed.err + ' — مالمستش أي بيانات'); return; }
+  /* نسخة تلقائية من الحالة الحالية قبل الاستبدال */
+  let backupAt = '';
+  try {
+    const before = JSON.stringify(DB.priorities || {});
+    const ring = JSON.parse(localStorage.getItem('sb.preRestore.v1') || '[]');
+    backupAt = today() + ' ' + nowHM();
+    ring.unshift({ at: backupAt, by: authName() || 'بدون حساب (أول تشغيل)', bytes: before.length, data: before });
+    localStorage.setItem('sb.preRestore.v1', JSON.stringify(ring.slice(0, 3)));
+  } catch (e) { backupAt = ''; }
+  const prev = DB.priorities || {};
+  const daysBefore = Object.keys(prioDays()).length;
+  /* الملف بياخد الأيام والتليفونات بس: مابيلمسش الحسابات ولا الأدوار ولا الجلسة ولا إعدادات الورديات ولا حد التأخير */
+  DB.priorities = {
+    days: parsed.days,
+    phones: parsed.phones,
+    settings: (prev.settings && typeof prev.settings === 'object') ? prev.settings : {},
+    lateThreshold: prev.lateThreshold
+  };
+  save();
+  /* الحدث بعد ما الاسترجاع خلص، عشان ملف الاسترجاع مايمسحش سجل اللي حصل */
+  /* الحسابات: على جهاز فيه حسابات بتفضل زي ما هي؛ وعلى جهاز جديد بتترجع من الملف */
+  const acc = prioRestoreAccounts(parsed.users);
+  prioRestoreLog({ file: parsed.label, daysBefore: daysBefore, daysAfter: Object.keys(prioDays()).length, backup: backupAt });
+  save(); renderPriorities();
+  toast('اتسترجعت الأولويات · نسخة قبل الاسترجاع محفوظة' +
+    (acc.imported ? ' · رجعت ' + acc.imported + ' حساب من الملف' : '') +
+    (acc.err ? ' · الحسابات ماترجعتش: ' + acc.err : ''));
 }
 function prioDaySheet(date){
   const list = prioList(date);
@@ -3827,6 +4186,8 @@ document.addEventListener('click', e => {
     pgovpick.parentNode.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x === pgovpick); });
     return;
   }
+  if (e.target.closest('#first-create')) { prioFirstManager(); return; }
+  if (e.target.closest('#first-restore')) { const ff = $('#prio-file'); if (ff) ff.click(); return; }
   if (e.target.closest('#auth-open')) { PRIO_SHEET = { authPick: '' }; authSheet(); return; }
   const apick = e.target.closest('[data-auth-pick]');
   if (apick) {
@@ -3836,7 +4197,21 @@ document.addEventListener('click', e => {
   }
   if (e.target.closest('#auth-login')) { authDoLogin(); return; }
   if (e.target.closest('#auth-add')) { authDoAdd(); return; }
+  const un = e.target.closest('[data-auth-unlock]');
+  if (un) { authUnlock(un.dataset.authUnlock); return; }
+  const tg = e.target.closest('[data-auth-toggle]');
+  if (tg) { authToggleActive(tg.dataset.authToggle); return; }
   if (e.target.closest('#auth-out')) { authStore().current = ''; save(); PRIO_SHEET = null; closeSheet(); renderPriorities(); toast('خرجت من الحساب'); return; }
+  const pflag = e.target.closest('[data-prio-flag]');
+  if (pflag) { prioFlagSet(pflag.dataset.prioFlag, true); return; }
+  const pflagoff = e.target.closest('[data-prio-flagoff]');
+  if (pflagoff) { prioFlagSet(pflagoff.dataset.prioFlagoff, false); return; }
+  if (e.target.closest('#shift-save')) {
+    const so = $('#shift-open'), sm = $('#shift-mid'), scl = $('#shift-close');
+    if (!so || !sm || !scl) return;
+    if (prioShiftSet({ open: so.value, mid: sm.value, close: scl.value })) { renderPriorities(); toast('اتحفظت مواعيد الورديات'); }
+    return;
+  }
   const plog = e.target.closest('[data-prio-log]');
   if (plog) { prioLogSheet(plog.dataset.prioLog); return; }
   const preopen = e.target.closest('[data-prio-reopen]');
