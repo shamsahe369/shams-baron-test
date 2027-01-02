@@ -3263,16 +3263,6 @@ function renderPriorities(){
 function openPrioForm(){
   const list = prioToday();
   if (!prioCanAdd(list)) { toast('وصلت للحد الأقصى ' + PRIO_MAX + ' أولويات جديدة النهاردة'); return; }
-  /* المشرف يكلّف في ورديته بس — الحارس هنا في دالة الحفظ، مش في الشاشة */
-  if (authRole() === 'supervisor') {
-    const myShift = prioShiftAt(Date.now());
-    const atMs = new Date(prioOpDay() + 'T' + (at || '00:00') + ':00').getTime();
-    const taskShift = prioShiftAt(isNaN(atMs) ? Date.now() : atMs);
-    if (!prioSameShift(myShift, taskShift)) {
-      toast('المشرف يكلّف في ورديته بس (' + myShift.name + ') — المهمة دي في وردية ' + taskShift.name);
-      return;
-    }
-  }
   openSheet(`
     <div class="sheet-head"><button id="sheet-back">→ رجوع</button><div style="flex:1"></div></div>
     <h3>أولوية جديدة</h3>
@@ -3322,6 +3312,16 @@ function prioSave(){
   if (!owner) { toast('اكتب اسم المسؤول'); return; }
   const list = prioToday();
   if (!prioCanAdd(list)) { toast('وصلت للحد الأقصى ' + PRIO_MAX + ' أولويات جديدة النهاردة'); return; }
+  /* المشرف يكلّف في ورديته بس — الحارس هنا في دالة الحفظ، مش في الشاشة */
+  if (authRole() === 'supervisor') {
+    const myShift = prioShiftAt(Date.now());
+    const atMs = new Date(prioOpDay() + 'T' + (at || '00:00') + ':00').getTime();
+    const taskShift = prioShiftAt(isNaN(atMs) ? Date.now() : atMs);
+    if (!prioSameShift(myShift, taskShift)) {
+      toast('المشرف يكلّف في ورديته بس (' + myShift.name + ') — المهمة دي في وردية ' + taskShift.name);
+      return;
+    }
+  }
   const item = {
     id: uid(), text: text, owner: owner, owner0: owner, at: at, kind: kind, phase: phase,
     status: '', reason: '', closedAt: '', decision: '', approval: '', approvalBy: '',
