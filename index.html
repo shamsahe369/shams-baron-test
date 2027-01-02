@@ -3146,7 +3146,9 @@ function renderPriorities(){
   const label = d.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) +
     (opDay !== today() ? ' · وردية ' + opShift.name : '');
   const pct = c.total ? Math.round(c.closed / c.total * 100) : 0;
-  const filtered = PRIO_FILTER ? list.filter(it => it.phase === PRIO_FILTER) : list;
+  /* اللي بيشوف السجل بيشوف المهمة — نفس القاعدة: المدير ومدير الفرع الكل، المشرف ورديته، القائد فريقه، العامل مهامه */
+  const visible = list.filter(function (it) { return authCanSeeLog(it); });
+  const filtered = PRIO_FILTER ? visible.filter(it => it.phase === PRIO_FILTER) : visible;
   const canCreate = authCan('task.create');
   const atLimit = !prioCanAdd(list);
   const canAdd = canCreate && !atLimit;
@@ -3349,13 +3351,17 @@ function prioSave(){
   toast('اتضافت الأولوية');
 }
 /* حارس الإغلاق التنفيذي: المهمة بتتقفل باسم اللي نفّذ بس — نفس الشرط في كل مسارات الحفظ */
+/* وردية المهمة = وردية ميعادها المحجوز (at) على يومها — مش لحظة إنشائها */
+function prioTaskScheduledShift(it){
+  if (!it) return null;
+  const day = String(it.day || it.createdAt || today());
+  const ms = new Date(day + 'T' + (it.at || '00:00') + ':00').getTime();
+  return prioShiftAt(isNaN(ms) ? Date.now() : ms);
+}
 /* الإغلاق بره الوردية مسموح — بيتسجل تلقائياً بالوقت والحساب، من غير أي خانة جديدة للموظف */
 function prioShiftCloseNote(it){
   try {
-    /* وردية المهمة = وردية ميعادها المحجوز (at) على يومها، مش لحظة إنشائها */
-    const day = String(it.day || it.createdAt || today());
-    const atMs = new Date(day + 'T' + (it.at || '00:00') + ':00').getTime();
-    const ts = prioShiftAt(isNaN(atMs) ? Date.now() : atMs);
+    const ts = prioTaskScheduledShift(it);
     const now = prioShiftAt(Date.now());
     if (!ts || prioSameShift(ts, now)) return '';
     return 'اتقفلت خارج الوردية — الوردية الحالية ' + now.name + ' · وقت الإغلاق ' + nowHM() + ' · ' + (authName() || 'بدون حساب');
@@ -3775,7 +3781,7 @@ function prioReopenSave(){
   /* المدير في أي وقت، والمشرف جوه ورديته بس (والوردية اللي تعدّي نص الليل على يوم بدايتها) */
   if (authCan('reopen.anytime')) { /* المدير */ }
   else if (authCan('reopen.sameShift')) {
-    if (!prioSameShift(prioTaskShift(it), prioShiftAt(Date.now()))) return authRefuse('إعادة الفتح للمشرف جوه ورديته بس — المهمة دي اتعملت في وردية تانية');
+    if (!prioSameShift(prioTaskScheduledShift(it), prioShiftAt(Date.now()))) return authRefuse('إعادة الفتح للمشرف جوه ورديته بس — المهمة دي في وردية تانية');
   } else return authRefuse('إعادة الفتح للمشرف والمدير بس');
   const by = authName();
   const obb = $('#p-onbehalf');
@@ -3994,6 +4000,12 @@ function prioRestoreParse(text){
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
     if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) return { err: 'فيه تاريخ مش صالح في الملف: ' + k };
+    /* اليوم لازم يكون موجود فعلاً في الشهر — 2027-02-30 مش تاريخ */
+    const yy = Number(k.slice(0, 4)), mm = Number(k.slice(5, 7)), dd = Number(k.slice(8, 10));
+    const probe = new Date(yy, mm - 1, dd);
+    if (probe.getFullYear() !== yy || probe.getMonth() !== mm - 1 || probe.getDate() !== dd) {
+      return { err: 'تاريخ مش موجود في التقويم: ' + k };
+    }
     const arr = src.days[k];
     if (!Array.isArray(arr)) return { err: 'يوم ' + k + ' مش قائمة مهام' };
     days[k] = arr.filter(function (it) {
