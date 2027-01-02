@@ -2330,7 +2330,7 @@ function prioIso(d, t){
 }
 /* ===== الورديات: افتتاح ووسط وإغلاق، واللي يعدّي نص الليل على يوم بدايته ===== */
 const PRIO_SHIFT_DEFAULT = { open: '08:00', mid: '14:00', close: '22:00' };
-const PRIO_SHIFT_NAME = { open: 'افتتاح', mid: 'وسط', close: 'إغلاق' };
+const PRIO_SHIFT_NAME = { open: 'افتتاح', mid: 'ذروة', close: 'إغلاق' };
 function prioShiftCfg(){
   prioDays();
   if (!DB.priorities.settings || typeof DB.priorities.settings !== 'object') DB.priorities.settings = {};
@@ -2536,6 +2536,7 @@ function prioEvents(it){
             return (a === 'DEFERRED' || a === 'CLOSED_UNABLE' || a === 'REOPENED') ? null : prioScheduledTime(it);
           })(),
       schemaVersion: raw.v || 1,
+      actorTrusted: (Number(raw.v) || 1) >= 3,
       type: key || '', by: raw.by || raw.actor || ''
     };
   }).sort(function (a, b) {
@@ -2616,7 +2617,7 @@ function prioAuditRecord(it, events){
         schemaVersion: e.schemaVersion,
         eid: e.eid || '',
         action: e.action, labelShort: e.labelShort, statusLabel: e.statusLabel,
-        actor: e.actor || null, onBehalf: e.onBehalf || null, department: e.department || null,
+        actor: e.actor || null, actorTrusted: e.actorTrusted !== false, onBehalf: e.onBehalf || null, department: e.department || null,
         recordedAt: e.recordedAt, approvedBy: e.approvedBy || null,
         chips: { location: e.chips.location || null, itemsSecured: e.chips.itemsSecured || null },
         reasonTag: e.reasonTag || null,
@@ -2678,7 +2679,7 @@ function prioLogLateOld(e){
 }
 function prioLogChips(it, e){
   const chips = [];
-  if (e.actor) chips.push('المنفّذ: ' + e.actor);
+  if (e.actor) chips.push('المنفّذ: ' + e.actor + (e.actorTrusted === false ? ' (اسم مكتوب يدوياً، غير موثّق)' : ''));
   if (e.onBehalf) chips.push('بالنيابة عن: ' + e.onBehalf);
   const k = prioKind(it.kind);
   if (k) chips.push('القسم: ' + k.cat);
@@ -2690,7 +2691,7 @@ function prioLogChips(it, e){
   return chips;
 }
 function prioLogSentence(it, e){
-  const bits = ['في ' + prioDateLabel(e.d) + ' الساعة ' + (e.t || '') + '، سجّل ' + (e.actor || 'غير محدد') + (e.onBehalf ? ' بالنيابة عن ' + e.onBehalf : '') + ' «' + (e.labelShort || e.action) + '» للمهمة «' + (it.text || '') + '»'];
+  const bits = ['في ' + prioDateLabel(e.d) + ' الساعة ' + (e.t || '') + '، سجّل ' + (e.actor || 'غير محدد') + (e.actorTrusted === false ? ' (اسم مكتوب يدوياً، غير موثّق)' : '') + (e.onBehalf ? ' بالنيابة عن ' + e.onBehalf : '') + ' «' + (e.labelShort || e.action) + '» للمهمة «' + (it.text || '') + '»'];
   if (e.reasonTag) bits.push('السبب أو النتيجة: ' + e.reasonTag);
   const k = prioKind(it.kind);
   if (k) bits.push('القسم: ' + k.name);
@@ -3119,7 +3120,7 @@ function renderPriorities(){
     const nowShift = prioShiftAt(Date.now());
     html += `<div class="card"><div class="eyebrow">مواعيد الورديات</div>
       <div class="prio-set"><label>افتتاح</label><input class="in num" id="shift-open" type="time" value="${esc(sc.open)}" style="width:112px"></div>
-      <div class="prio-set"><label>وسط</label><input class="in num" id="shift-mid" type="time" value="${esc(sc.mid)}" style="width:112px"></div>
+      <div class="prio-set"><label>ذروة</label><input class="in num" id="shift-mid" type="time" value="${esc(sc.mid)}" style="width:112px"></div>
       <div class="prio-set"><label>إغلاق</label><input class="in num" id="shift-close" type="time" value="${esc(sc.close)}" style="width:112px"></div>
       <div class="sub muted" style="font-size:11.5px;line-height:1.7">الوردية اللي تعدّي نص الليل بتتحسب على يوم بدايتها. الوردية الحالية: <b>${esc(nowShift.name)}</b> · بدأت ${esc(prioDateLabel(nowShift.day))}</div>
       <div class="btn-row one" style="margin-top:8px"><button class="btn" id="shift-save">حفظ مواعيد الورديات</button></div>
@@ -3400,8 +3401,9 @@ function prioReasonSheet(id, status){
     <div class="field"><label>السبب (إجباري)</label>
       <textarea class="in" id="p-reason" rows="2" placeholder="اختار من فوق أو اكتب السبب">${esc((it.pending && it.pending.reason) || '')}</textarea></div>
     ${reqPath ? `<div class="field"><label>الطلب بيتسجل باسمك</label>
-      <div class="hint">${esc(authName())} · المهمة هتفضل مفتوحة لحد ما الاعتماد يوصل من المسؤول</div></div>` : `<div class="field"><label>${critical && status === 'no' ? 'اعتماد المسؤول المختص (إجباري للمهام الحرجة)' : 'مين اعتمد القرار (إجباري)'}</label>
-      <input class="in" id="p-approval" list="prio-names" value="" placeholder="اكتب اسم اللي اعتمد القرار"></div>`}
+      <div class="hint">${esc(authName())} · المهمة هتفضل مفتوحة لحد ما الاعتماد يوصل من المسؤول</div></div>` : `<div class="field"><label>الاعتماد بيتسجل باسم الحساب الداخل</label>
+      <div class="hint" style="font-weight:600">${esc(authName())}</div>
+      <input class="in" id="p-onbehalf" placeholder="بالنيابة عن (اختياري — اسم تاني لو بتسجل عنه)" style="margin-top:8px"></div>`}
     ${(k && k.id === 'cash' && status === 'deferred') ? `<div class="field"><label>موعد متابعة العهدة (إجباري: تاريخ أو وردية)</label>
       <input class="in" id="p-follow-date" type="date" min="${today()}">
       <select class="in" id="p-follow-shift" style="margin-top:8px">
@@ -3471,12 +3473,10 @@ function prioReasonSave(){
     toast('الطلب اتسجل ومستني الاعتماد — المهمة فضلت مفتوحة');
     return;
   }
-  const ap = $('#p-approval');
-  const name = ap ? ap.value.trim() : '';
-  if (!name) {
-    toast(mode === 'no' && prioIsCritical(it) ? 'اعتماد المسؤول إجباري للمهمة الحرجة' : 'اسم اللي اعتمد إجباري');
-    return;
-  }
+  /* المعتمد هو الحساب الداخل دايماً؛ الاسم التاني لو موجود بيروح «بالنيابة عن» بس */
+  const name = authName();
+  const ob = $('#p-onbehalf');
+  const onBehalf = ob ? ob.value.trim() : '';
   const kk = prioKind(it.kind);
   if (PRIO_SHEET.mode === 'deferred' && kk && kk.id === 'cash') {
     const fd = $('#p-follow-date');
@@ -3500,7 +3500,7 @@ function prioReasonSave(){
   it.decision = PRIO_SHEET.mode === 'deferred' ? 'اتأجل' : 'مش هينفع';
   it.closedAt = nowHM();
   const wasDeferred = PRIO_SHEET.mode === 'deferred';
-  prioLog(it, wasDeferred ? 'deferred' : 'no', name, '', {
+  prioLog(it, wasDeferred ? 'deferred' : 'no', onBehalf, '', {
     reason: reason,
     follow: (wasDeferred && it.followUp) ? prioFollowLabel(it) : '',
     safety: (!wasDeferred && it.safety) ? true : false,
@@ -3524,8 +3524,9 @@ function prioGovSheet(id){
       </div></div>
     <div class="field"><label>السبب / التفاصيل (إجباري)</label>
       <textarea class="in" id="p-gov-reason" rows="2" placeholder="اكتب السبب">${esc(g.reason || '')}</textarea></div>
-    <div class="field"><label>اللي بيصعّد أو بيطلب القرار (إجباري للتصعيد)</label>
-      <input class="in" id="p-gov-by" value="${esc(g.by || it.owner || '')}" placeholder="اسم اللي بيصعّد"></div>
+    <div class="field"><label>التصعيد بيتسجل باسم الحساب الداخل</label>
+      <div class="hint" style="font-weight:600">${esc(authName())}</div>
+      <input class="in" id="p-onbehalf" placeholder="بالنيابة عن (اختياري)" style="margin-top:8px"></div>
     <div class="field"><label>الجهة المسؤولة عن القرار (إجباري)</label>
       <input class="in" id="p-gov-to" value="${esc(g.to || '')}" placeholder="مثال: مدير التشغيل"></div>
     <div class="field"><label>تحويل المسؤول المختص (اختياري)</label>
@@ -3546,7 +3547,8 @@ function prioGovSave(){
   const rb = $('#p-gov-reason');
   const reason = rb ? rb.value.trim() : '';
   if (!reason) { toast('السبب إجباري'); return; }
-  const by = ($('#p-gov-by') && $('#p-gov-by').value || '').trim();
+  const by = authName();
+  const onBehalfG = ($('#p-onbehalf') && $('#p-onbehalf').value || '').trim();
   const to = ($('#p-gov-to') && $('#p-gov-to').value || '').trim();
   if (def.needBy && !by) { toast('اسم اللي بيصعّد إجباري'); return; }
   if (def.needTo && !to) { toast('الجهة المسؤولة عن القرار إجبارية'); return; }
@@ -3554,7 +3556,7 @@ function prioGovSave(){
   const newOwner = nb ? nb.value.trim() : '';
   it.gov = { stage: stage, reason: reason, by: by, to: to, at: nowHM() };
   if (stage === 'perm') it.permission = { reason: reason, at: nowHM(), from: it.owner || '', to: to || '' };
-  prioLog(it, stage, by || '', to ? ('المسؤول عن القرار: ' + to) : '', { reason: reason });
+  prioLog(it, stage, onBehalfG, to ? ('المسؤول عن القرار: ' + to) : '', { reason: reason });
   if (newOwner) {
     /* التوزيع: المدير على الكل، والمشرف على مهام ورديته، وقائد الفريق على مهام فريقه */
     if (!authCan('task.assign')) return authRefuse('توزيع المهام لقائد الفريق والمشرف والمدير');
@@ -3566,7 +3568,7 @@ function prioGovSave(){
     const from = it.owner || '';
     it.owner = newOwner;
     it.gov.to = it.gov.to || newOwner;
-    prioLog(it, 'reassign', by || '', 'من ' + (from || '—') + ' لـ ' + newOwner);
+    prioLog(it, 'reassign', onBehalfG, 'من ' + (from || '—') + ' لـ ' + newOwner);
   }
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اتحفظت الحالة: ' + def.name);
@@ -3587,8 +3589,9 @@ function prioDecisionSheet(id){
       </div></div>
     <div class="field"><label>السبب أو نتيجة القرار (إجباري)</label>
       <textarea class="in" id="p-dec-note" rows="2" placeholder="اكتب سبب أو نتيجة القرار"></textarea></div>
-    <div class="field"><label>اسم صاحب القرار (إجباري)</label>
-      <input class="in" id="p-dec-by" list="prio-names" value="" placeholder="اكتب اسم صاحب القرار"></div>
+    <div class="field"><label>القرار بيتسجل باسم الحساب الداخل</label>
+      <div class="hint" style="font-weight:600">${esc(authName())}</div>
+      <input class="in" id="p-onbehalf" placeholder="بالنيابة عن (اختياري)" style="margin-top:8px"></div>
     ${prioNameList()}
     <div class="btn-row one"><button class="btn primary" id="p-dec-save">حفظ القرار</button></div>`);
 }
@@ -3612,9 +3615,9 @@ function prioDecisionSave(){
   const nb = $('#p-dec-note');
   const note = nb ? nb.value.trim() : '';
   if (!note) { toast('سبب أو نتيجة القرار إجباري'); return; }
-  const bb = $('#p-dec-by');
-  const by = bb ? bb.value.trim() : '';
-  if (!by) { toast('اسم صاحب القرار إجباري'); return; }
+  const by = authName();
+  const obd = $('#p-onbehalf');
+  const onBehalfD = obd ? obd.value.trim() : '';
   if (pick === 'done' && prioDoneSpec(it)) {
     PRIO_SHEET = null;
     toast('المهمة حرجة: احفظ القراءة والحدود الأول');
@@ -3629,7 +3632,7 @@ function prioDecisionSave(){
   if (pick === 'no' && prioIsCritical(it)) it.approval = by;
   it.closedAt = nowHM();
   if (pick === 'done') it.done = { at: today() + ' ' + it.closedAt, result: note, measures: {}, limits: {}, checks: [] };
-  prioLog(it, pick, by, '', { reason: note });
+  prioLog(it, pick, onBehalfD, '', { reason: note });
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
   toast('اتحفظ القرار: ' + PRIO_STATUS[pick].name);
 }
@@ -3642,8 +3645,9 @@ function prioReopenSheet(id){
     <div class="sheet-head"><button id="sheet-back">→ رجوع</button><div style="flex:1"></div></div>
     <h3>إعادة فتح المهمة</h3>
     <div class="sheet-sub">${esc(it.text || '')} · الحالة الحالية «${esc(st)}». الإغلاق بيتسجل مرة واحدة لكل مهمة، وإعادة الفتح بتتسجل باسم اللي فتحها وبسببها، وبعدها ينفع تتقفل تاني.</div>
-    <div class="field"><label>مين أعاد الفتح (إجباري)</label>
-      <input class="in" id="p-reopen-by" list="prio-names" value="${esc(it.owner || '')}" placeholder="اسم اللي أعاد الفتح"></div>
+    <div class="field"><label>إعادة الفتح بتتسجل باسم الحساب الداخل</label>
+      <div class="hint" style="font-weight:600">${esc(authName())}</div>
+      <input class="in" id="p-onbehalf" placeholder="بالنيابة عن (اختياري)" style="margin-top:8px"></div>
     <div class="field"><label>سبب إعادة الفتح (إجباري)</label>
       <textarea class="in" id="p-reopen-reason" rows="3" placeholder="مثال: اتقفلت بالغلط، أو التنفيذ مش مطابق"></textarea></div>
     ${prioNameList()}
@@ -3659,11 +3663,11 @@ function prioReopenSave(){
   else if (authCan('reopen.sameShift')) {
     if (!prioSameShift(prioTaskShift(it), prioShiftAt(Date.now()))) return authRefuse('إعادة الفتح للمشرف جوه ورديته بس — المهمة دي اتعملت في وردية تانية');
   } else return authRefuse('إعادة الفتح للمشرف والمدير بس');
-  const bb = $('#p-reopen-by');
-  const by = bb ? bb.value.trim() : '';
+  const by = authName();
+  const obb = $('#p-onbehalf');
+  const onBehalf = obb ? obb.value.trim() : '';
   const rb = $('#p-reopen-reason');
   const reason = rb ? rb.value.trim() : '';
-  if (!by) { toast('اسم اللي أعاد الفتح إجباري'); return; }
   if (!reason) { toast('سبب إعادة الفتح إجباري'); return; }
   const prev = PRIO_STATUS[it.status] ? PRIO_STATUS[it.status].name : (it.status || '');
   it.reopenedBy = by;
@@ -3671,7 +3675,7 @@ function prioReopenSave(){
   it.reopenedOn = today();
   it.reopenReason = reason;
   it.reopenCount = (Number(it.reopenCount) || 0) + 1;
-  prioLog(it, 'reopen', by, 'من حالة «' + prev + '»', { reason: reason });
+  prioLog(it, 'reopen', onBehalf, 'من حالة «' + prev + '»', { reason: reason });
   it.status = ''; it.decision = ''; it.reason = ''; it.closedAt = '';
   it.approval = ''; it.approvalBy = ''; it.done = null; it.alertAt = ''; it.violation = null; it.pending = null;
   save(); PRIO_SHEET = null; closeSheet(); renderPriorities();
